@@ -16,6 +16,7 @@ interface PD {
   iso?: string
   poster?: string; blockSide?: number; entered?: boolean; postPlan?: 'drop' | 'hook' | 'fade'
   nextRev?: number; cut?: { id: string; until: number; dest: Vec2 } | null; cutCool?: number
+  reloc?: Record<string, { pos: Vec2; until: number }>
 }
 /** Urgency clock: whichever runs out first, the shot clock or the quarter. */
 const urgentClock = (g: Game): number => Math.min(g.shotClock, g.clock)
@@ -61,7 +62,7 @@ function passRisk(g: Game, from: PlayerState, to: Vec2, variant: PassVariant): n
 /** Whether a pass of `variant` released now meets a body (anyone but the receiver; margin covers drift): the same geometry the engine's deflections use. */
 export function laneBlocked(g: Game, from: PlayerState, to: PlayerState, variant: PassVariant, windup = 0.35, extra = 0): boolean {
   const start = { x: from.pos.x, y: from.pos.y, z: passRelease(from.info, variant) }, path = passPath(start, to, variant), end = path[path.length - 1]
-  return g.players.some(o => o !== from && o !== to && path.some(q => {
+  return g.players.some(o => o.id !== from.id && o.id !== to.id && path.some(q => {
     if ((variant === 'bounce' && q.z < 1.1) || (q.t < 0.15 && o.guarding === from.id) || Math.hypot(q.x - end.x, q.y - end.y, q.z - end.z) < 2.5) return false
     const t = Math.min(q.t + windup, 1) // bodies drift during the wind-up (none left at release) and the flight; the receiver's defender also closes out on the catch point at ~18 ft/s
     const hit = (pos: Vec2): boolean => hitBody({ x: q.x, y: q.y, z: q.z }, { x: 0, y: 0, z: 0 }, bodyBox({ ...o, pos }, variant === 'lob' || variant === 'overhead' ? 1.5 + extra : 0.9 + extra))
@@ -102,6 +103,31 @@ function spacing(side: Side, plan: Plan): void {
     const cand = SPACE_SPOTS.map(n => spot(side, n)).filter(c => es.every(([, o]) => o === hi || dist(o.pos, c) >= 10))
     const nearest = best(cand, c => -dist(c, hi.pos))
     if (nearest) hi.pos = nearest
+  }
+}
+
+const LANES: PassVariant[] = ['chest', 'bounce']
+const openAt = (g: Game, h: PlayerState, m: PlayerState, pos: Vec2): boolean => LANES.some(v => !laneBlocked(g, h, { ...m, pos, vel: { x: 0, y: 0 } }, v))
+
+/** Off-ball relocation: a spacer whose straight lane from the handler is body-blocked slides along the arc / steps out to the nearest spot with a clear lane (held ~1.5 s). */
+function relocate(g: Game, h: PlayerState, side: Side, plan: Plan): void {
+  const b = g.ball
+  if ((b.mode !== 'held' && b.mode !== 'dribble') || b.holder !== h.id || g.phase !== 'live' || !g.play) return
+  const D = pd(g), R = (D.reloc ??= {}), rim = attackHoop(g, h.team)
+  for (const [m, s] of plan) {
+    if (!s.free || m.action.kind !== 'none') continue
+    const cur = R[m.id]
+    if (cur && g.t < cur.until && dist(cur.pos, s.pos) < 12) { s.pos = cur.pos; continue }
+    delete R[m.id]
+    if (openAt(g, h, m, m.pos)) continue
+    const home = s.pos, three = isThree(home, side), out = norm(sub(home, rim)), along = perpLeft(out)
+    const cands: Vec2[] = []
+    for (const k of [3, 6, 9]) for (const sg of [1, -1]) cands.push(add(home, scale(along, sg * k)))
+    for (const k of [3, 6]) for (const sg of [1, -1]) cands.push(add(add(home, scale(out, 3)), scale(along, sg * k)))
+    const ok = cands.filter(c => Math.abs(c.x) <= 46 && Math.abs(c.y) <= 24 && isThree(c, side) === three && dist(c, h.pos) > 8
+      && [...plan].every(([o, t]) => o === m || dist(t.pos, c) > 7) && openAt(g, h, m, c))
+    const pick = best(ok, c => -dist(c, m.pos))
+    if (pick) { R[m.id] = { pos: pick, until: g.t + 1.5 }; s.pos = pick }
   }
 }
 
@@ -176,6 +202,7 @@ function buildPlan(g: Game, h: PlayerState, side: Side): Plan {
     default: fill(g, side, plan, off, five)
   }
   spacing(side, plan)
+  relocate(g, h, side, plan)
   return plan
 }
 

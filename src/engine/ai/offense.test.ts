@@ -1,9 +1,10 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import { SAMPLE_TEAMS } from '../../data/sampleTeams'
-import { createGame, startDribbleMove, startPass, startScreen, step } from '../game'
+import { createGame, holder, opponents, startDribbleMove, startPass, startScreen, step, teammates } from '../game'
+import { laneBlocked } from './offense'
 import { bodyRadius } from '../movement'
 import { attackSide, fromUV, zone } from '../court'
-import type { Game, PlayType, Scheme } from '../types'
+import type { Game, PlayerState, PlayType, Scheme } from '../types'
 
 const mk = (seed: number, q = 3, scheme: [Scheme, Scheme] = ['drop', 'drop']) => createGame({ seed, quarterMinutes: q, teams: SAMPLE_TEAMS, scheme })
 
@@ -125,6 +126,24 @@ describe('offense AI', () => {
     }
     expect(beaten).toBeGreaterThan(0)
     expect(lost).toBeGreaterThan(0)
+  })
+
+  it('a spacer whose lane is body-blocked relocates to a clear lane within 1.5 s', () => {
+    const g = mk(1, 12)
+    g.forcedPlay = 'motion'
+    const settled = (): PlayerState | undefined => { const h = holder(g); return h ? teammates(g, h).find(p => (p.role === 'wing' || p.role === 'corner') && Math.hypot(p.vel.x, p.vel.y) < 0.3) : undefined }
+    for (let i = 0; i < 3000 && !(g.phase === 'live' && g.play?.type === 'motion' && g.play.data.arrived && holder(g)?.team === g.possession && settled()); i++) step(g)
+    const D = g.play!.data, h = holder(g)!, m = settled()!
+    D.nextDecide = D.nextRev = D.cutCool = 1e9 // the handler holds: no passes, reversals or cuts
+    const wall = opponents(g, h).find(o => o.guarding !== h.id && o.guarding !== m.id)!
+    const at = { x: (h.pos.x + m.pos.x) / 2, y: (h.pos.y + m.pos.y) / 2 }
+    const pin = (): void => { wall.pos = { ...at }; wall.vel = { x: 0, y: 0 }; wall.target = { ...at } }
+    const open = (): boolean => !laneBlocked(g, h, m, 'chest', 0) || !laneBlocked(g, h, m, 'bounce', 0)
+    pin()
+    expect(open()).toBe(false)
+    let ticks = -1
+    for (let i = 0; i < 90 && holder(g) === h; i++) { step(g); pin(); if (open()) { ticks = i; break } }
+    expect(ticks).toBeGreaterThanOrEqual(0)
   })
 
   describe('full games', () => {
