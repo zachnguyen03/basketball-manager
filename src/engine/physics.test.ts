@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { BALL_R } from './court'
-import { launchVel, simulateFlight, solveShot, stepBall } from './physics'
+import { hitBody, launchVel, simulateFlight, solveShot, stepBall } from './physics'
 import { Rng } from './rng'
 import type { Vec3 } from './vec'
 
@@ -74,4 +74,19 @@ describe('solveShot', () => {
       expect(live({ x: 39, y: 4, z: 10 }, g.vel)).toBe(true)
     })
   }
+})
+
+describe('hitBody', () => {
+  const body = { pos: { x: 0, y: 0 }, z: 0, heightFt: 6.5, r: 1, handR: 1, handTop: 8 }
+  it('reflects horizontal velocity x0.45, halves vz, and pushes the ball out of the cylinder', () => {
+    const ball = { x: 1, y: 0, z: 4 }, vel = { x: -10, y: 0, z: 4 }
+    expect(hitBody(ball, vel, body)).toBe(true)
+    expect(vel.x).toBeCloseTo(4.5); expect(vel.z).toBeCloseTo(2)
+    expect(ball.x).toBeCloseTo(1 + BALL_R)
+  })
+  it('misses above the hands, beyond the radius, and widens only with raised hands', () => {
+    expect(hitBody({ x: 0, y: 0, z: 9 }, { x: 1, y: 0, z: 0 }, body)).toBe(false)
+    expect(hitBody({ x: 1.7, y: 0, z: 4 }, { x: -1, y: 0, z: 0 }, body)).toBe(false)
+    expect(hitBody({ x: 1.7, y: 0, z: 4 }, { x: -1, y: 0, z: 0 }, { ...body, handR: 1.4 })).toBe(true)
+  })
 })

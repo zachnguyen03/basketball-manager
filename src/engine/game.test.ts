@@ -294,3 +294,49 @@ describe('out of bounds', () => {
     expect(ev.some(e => e.type === 'turnover')).toBe(true)
   })
 })
+
+describe('ball-to-body collision', () => {
+  const live = (seed: number) => { const g = mk(seed); for (let i = 0; i < 300 && g.phase !== 'live'; i++) step(g); return g }
+  // passer (0,0) -> receiver (20,0); defender at `dx` (or nobody near the path when null); everyone pinned
+  const lane = (variant: 'chest' | 'lob', dx: number | null) => {
+    const g = live(3), t = g.possession
+    const from = g.players[t * 5], to = g.players[t * 5 + 1], d = g.players[(1 - t) * 5]
+    const pin = (p: Game['players'][number], x: number, y: number) => { p.pos = { x, y }; p.vel = { x: 0, y: 0 }; p.guarding = null }
+    const place = () => {
+      g.players.forEach((q, i) => pin(q, -40, -20 + i * 2))
+      pin(from, 0, 0); pin(to, 20, 0); pin(d, dx ?? -40, dx === null ? -20 : 0)
+    }
+    place()
+    g.ball = { mode: 'held', holder: from.id, hand: 'R', since: g.t }
+    startPass(g, from, to, variant)
+    const ev: GameEvent[] = []
+    for (let i = 0; i < 150; i++) { place(); ev.push(...step(g)); if (ev.some(e => e.type === 'deflection')) break }
+    return { g, ev, to, d }
+  }
+
+  it("pass through a stationary defender's body deflects", () => {
+    const { g, ev, d } = lane('chest', 10)
+    expect(ev.filter(e => e.type === 'deflection')).toHaveLength(1)
+    expect(ev.some(e => e.type === 'catch')).toBe(false)
+    expect(g.lastTouch).toBe(d.team)
+    expect(g.ball.mode === 'flight' && g.ball.kind).toBe('loose')
+  })
+
+  it('pass over a defender\'s head (lob) is not deflected', () => {
+    const { g, ev, to } = lane('lob', 10)
+    expect(ev.some(e => e.type === 'deflection')).toBe(false)
+    expect(ev.some(e => e.type === 'catch')).toBe(true)
+    expect(g.ball.mode === 'held' && g.ball.holder).toBe(to.id)
+  })
+
+  it('open-lane pass is caught', () => {
+    const { ev } = lane('chest', null)
+    expect(ev.some(e => e.type === 'deflection')).toBe(false)
+    expect(ev.some(e => e.type === 'catch')).toBe(true)
+  })
+
+  it('the receiver is never a deflector: a defender receiver-side catch beats a body hit', () => {
+    const { ev, to } = lane('chest', 20) // defender on top of the receiver
+    expect(ev.filter(e => e.type === 'deflection' && e.player === to.id)).toHaveLength(0)
+  })
+})

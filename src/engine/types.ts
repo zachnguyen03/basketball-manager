@@ -21,7 +21,7 @@ export type Phase = 'jumpball'|'inbound'|'live'|'freethrow'|'dead'|'final';
 export type PlayType = 'pnr'|'iso'|'post'|'motion'|'fastbreak';
 export type Scheme = 'drop'|'switch';
 export interface BoxLine { min:number; pts:number; fgm:number; fga:number; tpm:number; tpa:number; ftm:number; fta:number; oreb:number; dreb:number; ast:number; stl:number; blk:number; tov:number; pf:number }
-export type EventType = 'jumpball'|'shot'|'make'|'miss'|'block'|'rebound'|'assist'|'steal'|'turnover'|'foul'|'ft'|'violation'|'quarterEnd'|'final'|'rim'|'board'|'pass'|'catch'|'move'|'swish';
+export type EventType = 'jumpball'|'shot'|'make'|'miss'|'block'|'rebound'|'assist'|'steal'|'turnover'|'foul'|'ft'|'violation'|'quarterEnd'|'final'|'rim'|'board'|'pass'|'catch'|'move'|'swish'|'deflection';
 export interface GameEvent { t:number; q:number; clock:number; type:EventType; team?:TeamIdx; player?:string; side?:Side; text:string }
 export interface GameConfig { seed:number; quarterMinutes:number; teams:[TeamInfo,TeamInfo]; scheme:[Scheme,Scheme] }
 export interface PendingShot { shooter:string; kind:'shoot'|'layup'|'dunk'; variant:string; make:boolean; points:2|3; blockedBy:string|null; fouledBy:string|null; contestDist:number }

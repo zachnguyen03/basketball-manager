@@ -151,3 +151,20 @@ export function solveShot(
   }
   return attempt({ x: rim.x + side * 1.25, y: rim.y, z: RIM_H })
 }
+
+export interface BodyHit { pos: { x: number; y: number }; z: number; heightFt: number; r: number; handR: number; handTop: number }
+/** Ball vs a player: body cylinder (r) up to heightFt, hand cylinder (handR) up to handTop. On a hit, bounce the horizontal velocity off the contact normal (x0.45), halve vz, push the ball out. */
+export function hitBody(ball: Vec3, vel: Vec3, p: BodyHit): boolean {
+  const dx = ball.x - p.pos.x, dy = ball.y - p.pos.y, d = Math.hypot(dx, dy)
+  const R = Math.max(ball.z >= p.z && ball.z <= p.z + p.heightFt ? p.r : 0, ball.z <= p.handTop ? p.handR : 0) + BALL_R
+  if (ball.z < p.z || R <= BALL_R) return false
+  if (d >= R) return false
+  const nx = d < 1e-6 ? 1 : dx / d, ny = d < 1e-6 ? 0 : dy / d
+  const vn = vel.x * nx + vel.y * ny
+  // reflect: v - 2(v.n)n, x0.45 (only when moving into the body; otherwise it is already leaving)
+  if (vn < 0) { vel.x = (vel.x - 2 * vn * nx) * 0.45; vel.y = (vel.y - 2 * vn * ny) * 0.45 } else { vel.x *= 0.45; vel.y *= 0.45 }
+  vel.z *= 0.5
+  ball.x = p.pos.x + nx * R
+  ball.y = p.pos.y + ny * R
+  return true
+}

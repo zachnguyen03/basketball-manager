@@ -8,7 +8,7 @@ import { Rng } from './rng'
 import { clamp, dist, fromAngle, lerp, norm } from './vec'
 import { BALL_R, RIM_H, attackSide, fromUV, hoop, isOut, isThree, spot, toUV } from './court'
 import { TIMING, heightFt, maxJump, reachFt } from './timing'
-import { G, simulateFlight, solveShot, stepBall } from './physics'
+import { G, hitBody, simulateFlight, solveShot, stepBall } from './physics'
 import { bodyRadius, movePlayer, resolveContacts } from './movement'
 import * as odds from './odds'
 import { defenseThink } from './ai/defense'
@@ -19,7 +19,7 @@ const OFFENSE_TICK = 0, DEFENSE_TICK = 3 // tick % 6
 
 // ───────────────────────── scratch state (not part of the Game contract) ─────────────────────────
 
-interface PassState { from: string; to: string; variant: PassVariant; alleyOop: boolean; launched: boolean; bounced: boolean; rolled: Set<string> }
+interface PassState { from: string; to: string; variant: PassVariant; alleyOop: boolean; launched: boolean; launchT: number; bounced: boolean; rolled: Set<string> }
 interface Scratch {
   flight: FlightScratch      // {scored,out} for the ball currently in flight
   jumpWinner: TeamIdx
@@ -35,6 +35,7 @@ interface Scratch {
   pass: PassState | null
   lastToucher: string
   screened: Set<string>      // `${screenerId}:${actionStart}` already applied
+  bodyHit: Map<string, number> // last ball-body hit time per player (0.25 s cooldown)
   moveRolled: WeakSet<Action> // dribble moves whose outcome was rolled
   burst: { id: string; until: number } | null // handler urgency 1.1 after a won move
 }
@@ -134,7 +135,7 @@ export function createGame(cfg: GameConfig): Game {
   scratch.set(g, {
     flight: { scored: false }, jumpWinner: 0, clockInbound: false, inboundShot: 24, willScore: false, looseFromShot: false,
     shotLaunched: false, ftOpen: false, foulShots: 0, shotDesc: '', deadVel: null, pass: null, lastToucher: players[0].id,
-    screened: new Set(), moveRolled: new WeakSet(), burst: null,
+    screened: new Set(), bodyHit: new Map(), moveRolled: new WeakSet(), burst: null,
   })
   return g
 }
@@ -409,7 +410,7 @@ const PASS_SPEED: Record<PassVariant, number> = { chest: 38, overhead: 34, bounc
 export function startPass(g: Game, from: PlayerState, to: PlayerState, variant: PassVariant, opts?: { alleyOop?: boolean }): void {
   begin(g, from, 'pass', variant, variant)
   gatherBall(g, from)
-  sx(g).pass = { from: from.id, to: to.id, variant, alleyOop: opts?.alleyOop ?? false, launched: false, bounced: false, rolled: new Set() }
+  sx(g).pass = { from: from.id, to: to.id, variant, alleyOop: opts?.alleyOop ?? false, launched: false, launchT: 0, bounced: false, rolled: new Set() }
   from.faceTo = { x: to.pos.x, y: to.pos.y }
 }
 
@@ -593,6 +594,7 @@ function launchPass(g: Game, x: Scratch, from: PlayerState): void {
     vel = timedVel(pos, f, 0.6 * T)
   } else vel = timedVel(pos, target, T)
   ps.launched = true
+  ps.launchT = g.t
   x.flight = { scored: false }
   x.willScore = false
   g.ball = { mode: 'flight', kind: 'pass', vel, from: from.id, to: to.id, touchedRim: false, points: 0, arriveAt, side: attackSide(from.team, g.quarter) }
@@ -740,8 +742,31 @@ function updateFlight(g: Game, x: Scratch): void {
 
   const b = g.ball
   if (b.mode !== 'flight' || (g.phase !== 'live' && g.phase !== 'inbound')) return
+  if ((b.kind === 'pass' || b.kind === 'loose') && bodyCollide(g, x, b)) return // the ball is loose for at least this tick
   if (b.kind === 'pass') passChecks(g, x, b)
   else if (b.kind === 'loose') tryGrab(g, x, b)
+}
+
+/** Passes and loose balls bounce off players' bodies/hands; the receiver (always) and passer (first 0.15 s) are exempt. A hit makes the ball loose; tryGrab/out rules decide the rest. */
+function bodyCollide(g: Game, x: Scratch, b: Extract<Game['ball'], { mode: 'flight' }>): boolean {
+  const bp = g.ballPos
+  for (const p of g.players) {
+    if (b.kind === 'pass' && (p.id === b.to || (p.id === b.from && g.t - (x.pass?.launchT ?? 0) < 0.15))) continue
+    if (g.t - (x.bodyHit.get(p.id) ?? -1) < 0.25) continue
+    const d = Math.hypot(p.pos.x - bp.x, p.pos.y - bp.y)
+    const hands = p.action.kind === 'contest' || p.action.kind === 'closeout' || (p.team !== g.possession && p.guarding !== null && d < 6)
+    const jumping = p.z > 0.05
+    if (!hitBody(bp, b.vel, { pos: p.pos, z: p.z, heightFt: heightFt(p.info), r: bodyRadius(p.info), handR: hands ? 1.4 : bodyRadius(p.info), handTop: reachFt(p.info) + (jumping ? p.z : 0) })) continue
+    x.bodyHit.set(p.id, g.t)
+    g.lastTouch = p.team
+    x.lastToucher = p.id
+    emit(g, 'deflection', `${p.info.name} ${b.kind === 'pass' ? 'deflects the pass' : 'tips the loose ball'}`, p)
+    b.kind = 'loose'
+    x.pass = null
+    x.looseFromShot = false
+    return true
+  }
+  return false
 }
 
 /** The ball is out: an untouched shot goes to the other team; off the defense the offense keeps it; else a turnover on the last toucher. */
@@ -804,7 +829,8 @@ function tryGrab(g: Game, x: Scratch, b: Extract<Game['ball'], { mode: 'flight' 
   const bp = g.ballPos
   if (x.willScore && !x.flight.scored && bp.z > RIM_H - 1) return // about to drop through: no goaltending
   const cands = g.players.map(p => ({ p, d: Math.hypot(p.pos.x - bp.x, p.pos.y - bp.y) })).filter(({ p, d }) =>
-    d <= p.info.wingspanIn / 24 * 0.9 + 0.5
+    g.t - (x.bodyHit.get(p.id) ?? -1) >= 0.25 // a deflector can't re-grab at once
+    && d <= p.info.wingspanIn / 24 * 0.9 + 0.5
     && bp.z <= reachFt(p.info) + (p.action.kind === 'rebound' ? p.action.jumpHeight : 0)
     && (b.vel.z < 0 || bp.z < 8))
   if (!cands.length) return
@@ -821,5 +847,5 @@ function tryGrab(g: Game, x: Scratch, b: Extract<Game['ball'], { mode: 'flight' 
     if (!oreb) { setPossession(g, p.team); g.transitionUntil = g.t + 4 }
     if (!oreb) g.shotClock = 24
     else if (b.touchedRim) g.shotClock = 14
-  } else if (p.team !== g.possession) turnover(g, pl(g, prevToucher), 'badpass', p) // loose-pass recovery by the defense
+  } else if (p.team !== g.possession) turnover(g, pl(g, b.from ?? prevToucher), 'badpass', p) // loose-pass recovery by the defense
 }
