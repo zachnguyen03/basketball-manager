@@ -6,7 +6,7 @@ import type { Side } from './court'
 import type { BallState as FlightScratch } from './physics'
 import { Rng } from './rng'
 import { clamp, dist, fromAngle, lerp, norm } from './vec'
-import { BALL_R, RIM_H, attackSide, fromUV, hoop, isOut, isThree, spot, toUV } from './court'
+import { BALL_R, RIM_H, attackSide, inBounds, fromUV, hoop, isOut, isThree, spot, toUV } from './court'
 import { TIMING, heightFt, maxJump, reachFt } from './timing'
 import type { BodyHit } from './physics'
 import { G, hitBody, simulateFlight, solveShot, stepBall } from './physics'
@@ -23,7 +23,7 @@ const OFFENSE_TICK = 0, DEFENSE_TICK = 3 // tick % 6
 
 // ───────────────────────── scratch state (not part of the Game contract) ─────────────────────────
 
-interface PassState { from: string; to: string; variant: PassVariant; alleyOop: boolean; launched: boolean; launchT: number; holdIfBlocked: boolean; bounced: boolean; rolled: Set<string> }
+interface PassState { from: string; to: string; variant: PassVariant; alleyOop: boolean; launched: boolean; launchT: number; holdIfBlocked: boolean; bounced: boolean; rolled: Set<string>; inside: string | null }
 interface Scratch {
   flight: FlightScratch      // {scored,out} for the ball currently in flight
   jumpWinner: TeamIdx
@@ -42,6 +42,8 @@ interface Scratch {
   bodyHit: Map<string, number> // last ball-body hit time per player (0.25 s cooldown)
   moveRolled: WeakSet<Action> // dribble moves whose outcome was rolled
   burst: { id: string; until: number } | null // handler urgency 1.1 after a won move
+  deflect: { id: string; t: number } | null // defender who last deflected a pass (steal credit if his team recovers within 1 s)
+  held: { id: string; until: number } | null // pass held at release: no new dribble (double dribble) until he throws or shoots; no re-decide before `until`
 }
 const scratch = new WeakMap<Game, Scratch>()
 const sx = (g: Game): Scratch => scratch.get(g)!
@@ -138,7 +140,7 @@ export function createGame(cfg: GameConfig): Game {
   }
   scratch.set(g, {
     flight: { scored: false }, jumpWinner: 0, clockInbound: false, inboundShot: 24, willScore: false, looseFromShot: false,
-    shotLaunched: false, ftOpen: false, foulShots: 0, shotDesc: '', deadVel: null, pass: null, lastToucher: players[0].id,
+    shotLaunched: false, ftOpen: false, foulShots: 0, shotDesc: '', deadVel: null, pass: null, held: null, deflect: null, lastToucher: players[0].id,
     screened: new Set(), bodyHit: new Map(), moveRolled: new WeakSet(), burst: null,
   })
   return g
@@ -163,9 +165,9 @@ export function step(g: Game): GameEvent[] {
     applyScreens(g, x)
     if (x.burst && g.t < x.burst.until) pl(g, x.burst.id).urgency = 1.1
   }
-  const inBounds = new Set(g.players.filter(p => Math.abs(p.pos.x) <= 47 && Math.abs(p.pos.y) <= 25).map(p => p.id))
+  const inSet = new Set(g.players.filter(p => inBounds(p.pos)).map(p => p.id))
   for (const p of g.players) movePlayer(p, g, DT)
-  resolveContacts(g, DT, inBounds)
+  resolveContacts(g, DT, inSet)
   updateActions(g)
   updateBall(g, x)
   if (clockRan) for (const p of g.players) g.box[p.id].min += DT / 60
@@ -415,7 +417,7 @@ const PASS_SPEED: Record<PassVariant, number> = { chest: 38, overhead: 34, bounc
 export function startPass(g: Game, from: PlayerState, to: PlayerState, variant: PassVariant, opts?: { alleyOop?: boolean; holdIfBlocked?: boolean }): void {
   begin(g, from, 'pass', variant, variant)
   gatherBall(g, from)
-  sx(g).pass = { from: from.id, to: to.id, variant, alleyOop: opts?.alleyOop ?? false, launched: false, launchT: 0, holdIfBlocked: opts?.holdIfBlocked ?? false, bounced: false, rolled: new Set() }
+  sx(g).pass = { from: from.id, to: to.id, variant, alleyOop: opts?.alleyOop ?? false, launched: false, launchT: 0, holdIfBlocked: opts?.holdIfBlocked ?? false, bounced: false, rolled: new Set(), inside: null }
   from.faceTo = { x: to.pos.x, y: to.pos.y }
 }
 
@@ -440,14 +442,15 @@ const TOV_TEXT: Record<string, string> = {
 }
 
 /** Turnover by `p`; with a stealer the ball goes live to them, otherwise the other team inbounds. */
-export function turnover(g: Game, p: PlayerState, kind: string, stealer?: PlayerState): void {
+/** `credit` is who is charged the steal when it is not the player who ends up with the ball (a deflector's team recovers). */
+export function turnover(g: Game, p: PlayerState, kind: string, stealer?: PlayerState, credit = stealer): void {
   const x = sx(g), other = (1 - p.team) as TeamIdx, viaPass = !!x.pass
   g.box[p.id].tov++
   g.pendingShot = null
   x.pass = null
   if (stealer) {
-    g.box[stealer.id].stl++
-    emit(g, 'steal', `${p.info.name} ${viaPass || kind === 'badpass' ? 'bad pass ' : ''}turnover (${stealer.info.name} steals)`, stealer)
+    g.box[credit!.id].stl++
+    emit(g, 'steal', `${p.info.name} ${viaPass || kind === 'badpass' ? 'bad pass ' : ''}turnover (${credit!.info.name} steals)`, credit)
     setPossession(g, other)
     setHeld(g, stealer)
     g.shotClock = 24
@@ -471,6 +474,9 @@ export function looseSpot(g: Game): Vec2 {
   return at(simulateFlight(g.ballPos, b.vel, 1.5).firstFloor ?? g.ballPos)
 }
 
+/** The handler faked a pass (held at release) and may not decide again yet. */
+export const redecideWait = (g: Game): boolean => g.t < (sx(g).held?.until ?? 0)
+
 /** On-ball defender of `h`: the opponent guarding them, else the closest opponent. */
 export function onBall(g: Game, h: PlayerState): PlayerState {
   const opp = opponents(g, h)
@@ -485,7 +491,7 @@ function applyScreens(g: Game, x: Scratch): void {
   for (const s of teammates(g, h)) {
     const key = `${s.id}:${s.action.start}`
     if (s.action.kind !== 'screen' || dist(s.pos, def.pos) > bodyRadius(s.info) + bodyRadius(def.info) + 0.4 || x.screened.has(key)) continue
-    x.screened.add(key);
+    x.screened.add(key)
     if (g.cfg.scheme[def.team] === 'switch') {
       const sd = opponents(g, h).find(o => o.guarding === s.id)
       if (sd) { sd.guarding = h.id; def.guarding = s.id }
@@ -525,11 +531,12 @@ function updateActions(g: Game): void {
 // ───────────────────────── ball ─────────────────────────
 
 function updateBall(g: Game, x: Scratch): void {
+  if (g.ball.mode === 'flight') x.held = null
   if (x.pass && !x.pass.launched) {
     const from = pl(g, x.pass.from)
     if (from.action.kind !== 'pass') x.pass = null
     else if (g.t >= (from.action.keys.release ?? g.t)) {
-      if (x.pass.holdIfBlocked && g.phase === 'live' && !x.pass.alleyOop && laneBlocked(g, from, pl(g, x.pass.to), x.pass.variant, 0)) { from.action = noAction(from.action.hand); x.pass = null } // a body stepped into the lane during the wind-up: hold the ball
+      if (x.pass.holdIfBlocked && g.phase === 'live' && !x.pass.alleyOop && laneBlocked(g, from, pl(g, x.pass.to), x.pass.variant, 0)) { from.action = noAction(from.action.hand); x.pass = null; x.held = { id: from.id, until: g.t + 0.4 } } // a body stepped into the lane during the wind-up: hold the ball
       else launchPass(g, x, from)
     }
   }
@@ -553,7 +560,7 @@ function updateHeld(g: Game): void {
   const fwd = fromAngle(h.facing), side = b.hand === 'R' ? 1 : -1
   g.ballPos.x = h.pos.x + fwd.y * side + fwd.x * 0.6
   g.ballPos.y = h.pos.y - fwd.x * side + fwd.y * 0.6
-  if (b.mode === 'held' && speed > 1.5 && h.action.kind === 'none') {
+  if (b.mode === 'held' && speed > 1.5 && h.action.kind === 'none' && sx(g).held?.id !== h.id) {
     b = g.ball = { mode: 'dribble', holder: h.id, hand: b.hand, phase: 0, period: 0.56 }
   }
   if (b.mode === 'dribble') {
@@ -621,8 +628,10 @@ function launchPass(g: Game, x: Scratch, from: PlayerState): void {
   } else vel = timedVel(pos, target, T)
   ps.launched = true
   ps.launchT = g.t
+  ps.inside = opponents(g, from).find(o => o.guarding === from.id && Math.hypot(pos.x - o.pos.x, pos.y - o.pos.y) < bodyBox(o).r + BALL_R)?.id ?? null // released inside his torso: he cannot deflect it on the way out
   x.flight = { scored: false }
   x.willScore = false
+  x.deflect = null
   g.ball = { mode: 'flight', kind: 'pass', vel, from: from.id, to: to.id, touchedRim: false, points: 0, arriveAt, side: attackSide(from.team, g.quarter) }
   g.lastPass = { from: from.id, to: to.id, t: g.t }
   g.lastTouch = from.team
@@ -741,6 +750,13 @@ function onMake(g: Game, x: Scratch, b: Extract<Game['ball'], { mode: 'flight' }
   else queueInbound(g, x, (1 - sh.team) as TeamIdx, fromUV(side, -1.5, 3), 1.0, !(g.quarter >= 4 && g.clock <= 120))
 }
 
+/** A deflected pass dropped through the net: no basket for anyone; the team that did not touch it last inbounds under it. */
+function passDropped(g: Game, x: Scratch, side: Side): void {
+  g.pendingShot = null
+  killBall(g, x)
+  queueInbound(g, x, (1 - g.lastTouch) as TeamIdx, fromUV(side, -1.5, 3), 1.0)
+}
+
 function updateFlight(g: Game, x: Scratch): void {
   const b0 = g.ball
   if (b0.mode !== 'flight') return
@@ -753,6 +769,7 @@ function updateFlight(g: Game, x: Scratch): void {
     const ft = g.phase === 'freethrow'
     if (ev.type === 'make') {
       if (b.kind === 'pass') continue
+      if (b.kind === 'loose' && !x.willScore) { passDropped(g, x, ev.side!); continue }
       if (!b.touchedRim && g.pendingShot?.kind !== 'dunk') emit(g, 'swish', 'Swish', undefined, ev.side)
       onMake(g, x, b, ev.side!)
     } else if (ev.type === 'rim' || ev.type === 'board') {
@@ -785,11 +802,12 @@ export function bodyBox(p: PlayerState, margin = 0): BodyHit {
   return { pos: p.pos, z: p.z, heightFt: heightFt(p.info), r: t, handR: p.action.kind === 'contest' ? 1.4 + margin : 0, handTop: reachFt(p.info) + (p.z > 0.05 ? p.z : 0) }
 }
 
-/** Passes and loose balls bounce off players' bodies/hands; the receiver (always) and passer (first 0.15 s) are exempt. A hit makes the ball loose; tryGrab/out rules decide the rest. */
+/** Passes and loose balls bounce off players' bodies/hands; the receiver (always) and passer (first 0.15 s) are exempt; so is an on-ball defender whose cylinder the ball was released inside. A hit makes the ball loose; tryGrab/out rules decide the rest. */
 function bodyCollide(g: Game, x: Scratch, b: Extract<Game['ball'], { mode: 'flight' }>): boolean {
   const bp = g.ballPos
+  if (x.willScore && !x.flight.scored) return false // about to score: nobody tips it away
   for (const p of g.players) {
-    if (b.kind === 'pass' && (p.id === b.to || (g.t - (x.pass?.launchT ?? 0) < 0.15 && (p.id === b.from || p.guarding === b.from)))) continue
+    if (b.kind === 'pass' && (p.id === b.to || (g.t - (x.pass?.launchT ?? 0) < 0.15 && (p.id === b.from || p.id === x.pass?.inside)))) continue
     if (p.id === g.inbound?.inbounder || g.t - (x.bodyHit.get(p.id) ?? -1) < 0.25 || ['shoot', 'layup', 'dunk'].includes(p.action.kind)) continue // a shooter's own ball (rim bounce) never tips off him
     if (b.kind === 'pass' && x.pass?.variant === 'bounce' && bp.z < LEGS) continue
     const box = bodyBox(p)
@@ -798,7 +816,7 @@ function bodyCollide(g: Game, x: Scratch, b: Extract<Game['ball'], { mode: 'flig
     g.lastTouch = p.team
     x.lastToucher = p.id
     emit(g, 'deflection', `${p.info.name} ${b.kind === 'pass' ? 'deflects the pass' : 'tips the loose ball'}`, p)
-    if (b.kind === 'pass') x.looseFromShot = false
+    if (b.kind === 'pass') { x.looseFromShot = false; x.deflect = { id: p.id, t: g.t } }
     b.kind = 'loose'
     x.pass = null
     return true
@@ -860,7 +878,7 @@ function passChecks(g: Game, x: Scratch, b: Extract<Game['ball'], { mode: 'fligh
   }
 }
 
-const outOnTouch = (g: Game, p: PlayerState): boolean => isOut(p.pos, 0.3) && g.inbound?.inbounder !== p.id
+const outOnTouch = (g: Game, p: PlayerState): boolean => isOut(p.pos, 0.3)
 
 function tryGrab(g: Game, x: Scratch, b: Extract<Game['ball'], { mode: 'flight' }>): void {
   const bp = g.ballPos
@@ -884,5 +902,5 @@ function tryGrab(g: Game, x: Scratch, b: Extract<Game['ball'], { mode: 'flight' 
     if (!oreb) { setPossession(g, p.team); g.transitionUntil = g.t + 4 }
     if (!oreb) g.shotClock = 24
     else if (b.touchedRim) g.shotClock = 14
-  } else if (p.team !== g.possession) turnover(g, pl(g, b.from ?? prevToucher), 'badpass', p) // loose-pass recovery by the defense
+  } else if (p.team !== g.possession) turnover(g, pl(g, b.from ?? prevToucher), 'badpass', p, x.deflect && g.t - x.deflect.t < 1 && pl(g, x.deflect.id).team === p.team ? pl(g, x.deflect.id) : p) // loose-pass recovery by the defense
 }

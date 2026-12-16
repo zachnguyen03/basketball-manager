@@ -3,7 +3,7 @@ import type { Side, SpotName } from '../court'
 import type { Vec2 } from '../vec'
 import { attackSide, isThree, spot, toUV, zone } from '../court'
 import { add, dist, dot, norm, perpLeft, scale, sub } from '../vec'
-import { attackHoop, bodyBox, holder, passPath, passRelease, looseSpot, onBall, opponents, setTarget, startDribbleMove, startPass, startScreen, startShot, teammates } from '../game'
+import { attackHoop, bodyBox, holder, passPath, redecideWait, passRelease, looseSpot, onBall, opponents, setTarget, startDribbleMove, startPass, startScreen, startShot, teammates } from '../game'
 import { bodyRadius, steerAround } from '../movement'
 import { heightFt, maxJump, reachFt } from '../timing'
 import { hitBody } from '../physics'
@@ -63,9 +63,9 @@ function passRisk(g: Game, from: PlayerState, to: Vec2, variant: PassVariant): n
 export function laneBlocked(g: Game, from: PlayerState, to: PlayerState, variant: PassVariant, windup = 0.35, extra = 0): boolean {
   const start = { x: from.pos.x, y: from.pos.y, z: passRelease(from.info, variant) }, path = passPath(start, to, variant), end = path[path.length - 1]
   return g.players.some(o => o.id !== from.id && o.id !== to.id && path.some(q => {
-    if ((variant === 'bounce' && q.z < 1.1) || (q.t < 0.15 && o.guarding === from.id) || Math.hypot(q.x - end.x, q.y - end.y, q.z - end.z) < 2.5) return false
+    if ((variant === 'bounce' && q.z < 1.1) || (q.t <= 0.03 && o.guarding === from.id) || Math.hypot(q.x - end.x, q.y - end.y, q.z - end.z) < 2.5) return false
     const t = Math.min(q.t + windup, 1) // bodies drift during the wind-up (none left at release) and the flight; the receiver's defender also closes out on the catch point at ~18 ft/s
-    const hit = (pos: Vec2): boolean => hitBody({ x: q.x, y: q.y, z: q.z }, { x: 0, y: 0, z: 0 }, bodyBox({ ...o, pos }, variant === 'lob' || variant === 'overhead' ? 1.5 + extra : 0.9 + extra))
+    const hit = (pos: Vec2): boolean => hitBody({ x: q.x, y: q.y, z: q.z }, { x: 0, y: 0, z: 0 }, bodyBox({ ...o, pos }, o.guarding === from.id ? 0.3 + extra : variant === 'lob' || variant === 'overhead' ? 1.5 + extra : 0.9 + extra)) // the passer's own defender is adjacent: nearly his real torso, a small drift margin
     const gap = dist(o.pos, end), k = o.guarding !== to.id ? 0 : Math.min(1, 18 * t / Math.max(gap, 1e-6))
     return hit({ x: o.pos.x + o.vel.x * t, y: o.pos.y + o.vel.y * t }) || (k > 0 && hit({ x: o.pos.x + (end.x - o.pos.x) * k, y: o.pos.y + (end.y - o.pos.y) * k }))
   }))
@@ -117,7 +117,7 @@ function relocate(g: Game, h: PlayerState, side: Side, plan: Plan): void {
   for (const [m, s] of plan) {
     if (!s.free || m.action.kind !== 'none') continue
     const cur = R[m.id]
-    if (cur && g.t < cur.until && dist(cur.pos, s.pos) < 12) { s.pos = cur.pos; continue }
+    if (cur && dist(cur.pos, s.pos) < 12 && (g.t < cur.until || (!openAt(g, h, m, s.pos) && openAt(g, h, m, cur.pos)))) { s.pos = cur.pos; continue } // keep the spot while its lane is clear; go home only when home's lane is clear too
     delete R[m.id]
     if (openAt(g, h, m, m.pos)) continue
     const home = s.pos, three = isThree(home, side), out = norm(sub(home, rim)), along = perpLeft(out)
@@ -502,7 +502,7 @@ export function offenseThink(g: Game): void {
   if (live && holding && g.play) advancePlay(g, handler, side)
   apply(g, buildPlan(g, handler, side))
   handler.role = 'handler'
-  if (!live || !holding || handler.action.kind !== 'none') return
+  if (!live || !holding || handler.action.kind !== 'none' || redecideWait(g)) return
   if (!g.play) { // backcourt: bring it up to the top
     setTarget(handler, spot(side, 'top'), urgentClock(g) >= 6 ? 0.75 : 1) // forcedPlay can leave no play in the backcourt
     return
