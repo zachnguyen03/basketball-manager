@@ -22,7 +22,7 @@ export function Scorebug() {
         </div>
         <div className="flex items-center gap-1 px-2 text-[9px] leading-none text-white/60">
           <Dots n={Math.min(5, h.teamFouls[i])} />
-          {h.teamFouls[i] >= 5 && <b className="text-amber-400">BONUS</b>}
+          {h.teamFouls[1 - i] >= 5 && <b className="text-amber-400">BONUS</b>}
         </div>
       </div>
     )
@@ -40,7 +40,7 @@ export function Scorebug() {
       </div>
       {h.phase !== 'final' && (
         <div className={`flex w-7 items-center justify-center self-center text-lg font-bold ${h.shotClock <= 5 ? 'text-red-500' : 'text-amber-300'}`}>
-          {fmtShot(h.shotClock)}
+          {h.shotClock <= h.clock ? fmtShot(h.shotClock) : ''}
         </div>
       )}
       {team(1)}

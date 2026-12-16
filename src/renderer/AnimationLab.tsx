@@ -143,8 +143,9 @@ export default function AnimationLab() {
   const labRef = useRef(lab)
   labRef.current = lab
   const set = (p: Partial<Lab>) => setLab((l) => ({ ...l, ...p }))
-  const clips = useMemo(() => [...buildLibrary(6.5).keys()], [])
-  const dur = buildLibrary(6.5).get(lab.clip)?.def.duration ?? 1
+  const lib65 = useMemo(() => buildLibrary(6.5), [])
+  const clips = useMemo(() => [...lib65.keys()], [lib65])
+  const dur = lib65.get(lab.clip)?.def.duration ?? 1
   const row = 'flex items-center gap-2 mb-1'
   const btn = 'rounded bg-slate-700 px-2 py-0.5 text-xs hover:bg-slate-600'
   return (

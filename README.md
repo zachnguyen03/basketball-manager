@@ -38,7 +38,7 @@ URL params (also used by the screenshot script): `?seed=N&warp=<sec>&cam=<mode>&
 
 `http://localhost:5173/?lab` — pick any clip, scrub `t`, loop/play, crossfade A→B, locomotion blend sliders,
 upper-body modes, IK ball, skeleton overlay, height slider, side/front/34 views.
-Deep links: `?lab&clip=<name>&t=<0..1>&view=<side|front|34>`.
+Deep links: `?lab&clip=<name>&t=<seconds>&view=<side|front|34>`.
 
 ## Scripts
 
@@ -49,6 +49,11 @@ npm run screens -- <outDir> <spec…>           # headless Chromium (swiftshader
     match:<seconds>[:<camera>[:seed=N|sel=ID]] #   e.g. match:40:follow:sel=hbk-c
 npm run fps -- [seconds=60]                   # live match at 1x, logs requestAnimationFrame FPS (no assert)
 ```
+
+Determinism is per runtime: the same seed gives the same game in node (`sim`, tests) or in Chromium, but the two can
+diverge after about a minute of game time (last-bit `Math.*` differences amplified by rim physics). To capture a specific
+moment (jumper release, dunk contact, inbound), find its tick in the browser (e.g. step `runner.game` from a Playwright
+`page.evaluate`) rather than scanning in node, then reload with `?seed=N&warp=<sec>&paused=1`.
 
 `screens` and `fps` need Playwright's Chromium (`npx playwright install chromium`). Software rendering is slow
 (~5 fps for `fps`); real GPUs are far faster, so treat it as a regression number, not a target.
