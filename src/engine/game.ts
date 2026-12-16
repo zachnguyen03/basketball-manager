@@ -568,8 +568,12 @@ function updateHeld(g: Game): void {
   if ((a.kind === 'shoot' || a.kind === 'layup' || a.kind === 'dunk') && rel !== undefined) {
     const s = clamp((g.t - a.start) / (rel - a.start), 0, 1)
     g.ballPos.z = lerp(hh * 0.55, reachFt(h.info) * 0.9, s) + h.z
-  } else g.ballPos.z = hh * 0.55
+  } else if (a.kind === 'pass' && rel !== undefined) g.ballPos.z = lerp(hh * 0.55, passRelease(h.info, a.variant as PassVariant), clamp((g.t - a.start) / (rel - a.start), 0, 1))
+  else g.ballPos.z = hh * 0.55
 }
+
+/** Release height of a pass: overhead passes leave from above the head (over the bodies in the lane), the rest from the chest/waist. */
+export const passRelease = (info: PlayerState['info'], variant: PassVariant): number => (variant === 'overhead' ? reachFt(info) * 0.9 : heightFt(info) * 0.55)
 
 /** Velocity that reaches `to` after exactly T seconds under gravity. */
 const timedVel = (from: Vec3, to: Vec3, T: number): Vec3 => ({
@@ -584,8 +588,8 @@ export function leadTarget(from: Vec3, to: PlayerState, variant: PassVariant): {
     target = { x: clamp(to.pos.x + to.vel.x * T, -47, 47), y: clamp(to.pos.y + to.vel.y * T, -25, 25), z } // receivers stop at the lines
     const d = Math.hypot(target.x - from.x, target.y - from.y, target.z - from.z)
     T = Math.max(0.15, d / PASS_SPEED[variant])
-    if (variant === 'lob' || variant === 'overhead') {
-      const apex = Math.max(from.z, z) + (variant === 'lob' ? 4.5 : 3.5)
+    if (variant === 'lob') {
+      const apex = Math.max(from.z, z) + 4.5
       T = Math.max(T, Math.sqrt(2 * G * (apex - from.z)) / G + Math.sqrt(2 * (apex - z) / G))
     }
   }

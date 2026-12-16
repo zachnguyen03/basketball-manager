@@ -3,7 +3,7 @@ import type { Side, SpotName } from '../court'
 import type { Vec2 } from '../vec'
 import { attackSide, isThree, spot, toUV, zone } from '../court'
 import { add, dist, dot, norm, perpLeft, scale, sub } from '../vec'
-import { attackHoop, bodyBox, holder, passPath, looseSpot, onBall, opponents, setTarget, startDribbleMove, startPass, startScreen, startShot, teammates } from '../game'
+import { attackHoop, bodyBox, holder, passPath, passRelease, looseSpot, onBall, opponents, setTarget, startDribbleMove, startPass, startScreen, startShot, teammates } from '../game'
 import { bodyRadius, steerAround } from '../movement'
 import { heightFt, maxJump, reachFt } from '../timing'
 import { hitBody } from '../physics'
@@ -60,7 +60,7 @@ function passRisk(g: Game, from: PlayerState, to: Vec2, variant: PassVariant): n
 }
 /** Whether a pass of `variant` released now meets a body (anyone but the receiver; margin covers drift): the same geometry the engine's deflections use. */
 export function laneBlocked(g: Game, from: PlayerState, to: PlayerState, variant: PassVariant, windup = 0.35, extra = 0): boolean {
-  const start = { x: from.pos.x, y: from.pos.y, z: heightFt(from.info) * 0.55 }, path = passPath(start, to, variant), end = path[path.length - 1]
+  const start = { x: from.pos.x, y: from.pos.y, z: passRelease(from.info, variant) }, path = passPath(start, to, variant), end = path[path.length - 1]
   return g.players.some(o => o !== from && o !== to && path.some(q => {
     if ((variant === 'bounce' && q.z < 1.1) || (q.t < 0.15 && o.guarding === from.id) || Math.hypot(q.x - end.x, q.y - end.y, q.z - end.z) < 2.5) return false
     const t = Math.min(q.t + windup, 1) // bodies drift during the wind-up (none left at release) and the flight; the receiver's defender also closes out on the catch point at ~18 ft/s
