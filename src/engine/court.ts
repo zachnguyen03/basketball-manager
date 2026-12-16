@@ -35,6 +35,8 @@ export const zone = (p: Vec2, side: Side): Zone => {
   return 'mid'
 }
 
+/** On or past the lines, with `margin` ft of slack inside them (a foot on the line). */
+export const isOut = (p: Vec2, margin = 0): boolean => Math.abs(p.x) > HALF_L - margin || Math.abs(p.y) > HALF_W - margin
 export const inBounds = (p: Vec2): boolean => Math.abs(p.x) <= HALF_L && Math.abs(p.y) <= HALF_W
 
 export const SPOTS = {

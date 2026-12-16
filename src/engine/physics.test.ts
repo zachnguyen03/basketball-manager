@@ -35,6 +35,10 @@ describe('stepBall', () => {
     const p = { x: 50, y: 0, z: 3 }, v = { x: 0, y: 0, z: 0 }
     expect(run(p, v, 3).types.filter(t => t === 'out')).toHaveLength(1)
   })
+  it('a rolling ball crossing the sideline emits out', () => {
+    const p = { x: 0, y: 24, z: BALL_R }, v = { x: 0, y: 6, z: 0 }
+    expect(run(p, v, 1).types.filter(t => t === 'out')).toHaveLength(1)
+  })
 })
 
 describe('launchVel', () => {

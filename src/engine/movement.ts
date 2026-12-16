@@ -34,8 +34,8 @@ export function movePlayer(p: PlayerState, g: Game, dt: number): void {
   if (wantFace !== null) p.facing += clamp(angleDiff(wantFace, p.facing), -TURN_RATE * dt, TURN_RATE * dt)
 
   if (g.inbound?.inbounder !== p.id) {
-    p.pos.x = clamp(p.pos.x, -47.5, 47.5)
-    p.pos.y = clamp(p.pos.y, -25.5, 25.5)
+    p.pos.x = clamp(p.pos.x, -46.6, 46.6)
+    p.pos.y = clamp(p.pos.y, -24.6, 24.6)
   }
 
   const a = p.action, jump = a.keys.jump, land = a.keys.land

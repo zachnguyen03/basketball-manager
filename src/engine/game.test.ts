@@ -256,3 +256,41 @@ describe('edge cases', () => {
     expect(outs[0]).toContain('out of bounds')
   })
 })
+
+describe('out of bounds', () => {
+  const live = (seed: number) => { const g = mk(seed); for (let i = 0; i < 300 && g.phase !== 'live'; i++) step(g); return g }
+  const play = (g: Game, n: number) => { const out: GameEvent[] = []; for (let i = 0; i < n; i++) out.push(...step(g)); return out }
+  // pin a player on the wrong side of the line; movement can't clamp him back
+  const pinOut = (p: Game['players'][number], y: number) =>
+    Object.defineProperty(p, 'pos', { get: () => ({ x: 0, y }), set: () => {}, configurable: true })
+
+  it('players stay inside the lines', () => {
+    const g = live(3), p = g.players.find(q => q.id !== g.inbound?.inbounder)!
+    for (let i = 0; i < 180; i++) { setTarget(p, { x: 0, y: 40 }, 1); step(g); expect(Math.abs(p.pos.y)).toBeLessThanOrEqual(24.6) }
+  })
+
+  it('a player standing out cannot grab a loose ball: it goes out instead', () => {
+    const g = live(3), p = g.players[0]
+    g.players.forEach((q, i) => { if (q !== p) q.pos = { x: 20, y: -i } })
+    pinOut(p, 25.3)
+    g.ball = { mode: 'flight', kind: 'loose', vel: { x: 0, y: 0, z: -5 }, from: null, to: null, touchedRim: false, points: 0, arriveAt: 0, side: 1 } as Game['ball']
+    Object.assign(g.ballPos, { x: 0, y: 26.5, z: 3 })
+    const held: string[] = []
+    for (let i = 0; i < 120; i++) { step(g); if (g.ball.mode === 'held' && g.ball.holder === p.id) held.push('x') }
+    expect(held).toHaveLength(0)
+    expect(g.inbound).not.toBeNull()
+  })
+
+  it('catching a pass while standing out is out of bounds, not a catch', () => {
+    const g = live(3), from = g.players[g.possession * 5], to = g.players[g.possession * 5 + 1]
+    g.players.forEach(q => { if (q !== from && q !== to) q.pos = { x: -30, y: 0 } })
+    from.pos = { x: 0, y: 12 }
+    from.vel = { x: 0, y: 0 }
+    pinOut(to, 25.2)
+    const ev: GameEvent[] = []
+    startPass(g, from, to, 'chest')
+    ev.push(...play(g, 120))
+    expect(ev.some(e => e.type === 'catch')).toBe(false)
+    expect(ev.some(e => e.type === 'turnover')).toBe(true)
+  })
+})

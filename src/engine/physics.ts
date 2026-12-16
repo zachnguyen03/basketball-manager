@@ -1,6 +1,6 @@
 import type { Vec3 } from './vec'
 import type { Rng } from './rng'
-import { BALL_R, BOARD_BOTTOM, BOARD_FROM_BASELINE, BOARD_H, BOARD_W, HALF_L, RIM_H, RIM_R, RIM_TUBE, hoop, inBounds } from './court'
+import { BALL_R, BOARD_BOTTOM, BOARD_FROM_BASELINE, BOARD_H, BOARD_W, HALF_L, RIM_H, RIM_R, RIM_TUBE, hoop, isOut } from './court'
 import type { Side } from './court'
 
 export const G = 32.17, FLOOR_E = 0.78, RIM_E = 0.55, BOARD_E = 0.62, RIM_FRICTION = 0.15, SUB = 4
@@ -73,11 +73,9 @@ export function stepBall(pos: Vec3, vel: Vec3, dt: number, state: BallState): Fl
         const k = Math.pow(0.98, h * 60)
         vel.x *= k; vel.y *= k
       } else { vel.x *= 0.92; vel.y *= 0.92 }
-      if (impact < -1) {
-        const at = { x: pos.x, y: pos.y, z: BALL_R }
-        events.push({ type: 'floor', at })
-        if (!state.out && !inBounds(pos)) { state.out = true; events.push({ type: 'out', at }) }
-      }
+      const at = { x: pos.x, y: pos.y, z: BALL_R }
+      if (impact < -1) events.push({ type: 'floor', at })
+      if (!state.out && isOut(pos)) { state.out = true; events.push({ type: 'out', at }) }
     }
   }
   return events

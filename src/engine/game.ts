@@ -6,7 +6,7 @@ import type { Side } from './court'
 import type { BallState as FlightScratch } from './physics'
 import { Rng } from './rng'
 import { clamp, dist, fromAngle, lerp, norm } from './vec'
-import { BALL_R, RIM_H, attackSide, fromUV, hoop, isThree, spot, toUV } from './court'
+import { BALL_R, RIM_H, attackSide, fromUV, hoop, isOut, isThree, spot, toUV } from './court'
 import { TIMING, heightFt, maxJump, reachFt } from './timing'
 import { G, simulateFlight, solveShot, stepBall } from './physics'
 import { movePlayer } from './movement'
@@ -93,7 +93,7 @@ function queueInbound(g: Game, x: Scratch, team: TeamIdx, at: Vec2, secs: number
     // the inbounder walks to the spot during the dead time; beginInbound only snaps the remainder
     const p = nearestTo(g.players.filter(q => q.team === team), at)
     g.inbound.inbounder = p.id
-    setTarget(p, at, 1)
+    setTarget(p, at, 1, true)
     p.faceTo = null
     enterDead(g, secs, 'inbound')
   } else beginInbound(g)
@@ -326,8 +326,9 @@ function ftResolve(g: Game, x: Scratch, made: boolean): void {
 
 // ───────────────────────── actions API ─────────────────────────
 
-export function setTarget(p: PlayerState, pos: Vec2, urgency: number): void {
-  p.target = { x: pos.x, y: pos.y }
+/** Targets stay inside the lines unless `free` (the inbounder walks to the edge). */
+export function setTarget(p: PlayerState, pos: Vec2, urgency: number, free = false): void {
+  p.target = free ? { x: pos.x, y: pos.y } : { x: clamp(pos.x, -46, 46), y: clamp(pos.y, -24, 24) }
   p.urgency = urgency
 }
 
@@ -733,22 +734,33 @@ function updateFlight(g: Game, x: Scratch): void {
     } else if (ev.type === 'floor') {
       if (b.kind === 'shot') { if (ft) { if (x.ftOpen && !x.flight.scored) ftResolve(g, x, false) } else shotResolved(g, x, b) }
       else if (b.kind === 'pass' && x.pass?.variant === 'bounce' && !x.pass.bounced) rebounce(g, x, b)
-    } else if (ev.type === 'out' && !ft) {
-      // an untouched shot (miss / air ball) is not a turnover; the other team of the last toucher gets it
-      const fromShot = b.kind === 'shot' || (b.kind === 'loose' && x.looseFromShot)
-      if (fromShot || g.lastTouch !== g.possession) { // off the defense: offense keeps it with the shot clock unchanged
-        g.pendingShot = null
-        const at = nearestEdge(g.ballPos), team = (1 - g.lastTouch) as TeamIdx
-        killBall(g, x)
-        queueInbound(g, x, team, at, 1.0, false, team === g.possession ? g.shotClock : 24)
-      } else turnover(g, pl(g, x.lastToucher), 'oob')
-    }
+    } else if (ev.type === 'out' && !ft) ballOut(g, x, b)
   }
 
   const b = g.ball
   if (b.mode !== 'flight' || (g.phase !== 'live' && g.phase !== 'inbound')) return
   if (b.kind === 'pass') passChecks(g, x, b)
   else if (b.kind === 'loose') tryGrab(g, x, b)
+}
+
+/** The ball is out: an untouched shot goes to the other team; off the defense the offense keeps it; else a turnover on the last toucher. */
+function ballOut(g: Game, x: Scratch, b: Extract<Game['ball'], { mode: 'flight' }>): void {
+  const fromShot = b.kind === 'shot' || (b.kind === 'loose' && x.looseFromShot)
+  if (fromShot || g.lastTouch !== g.possession) { // off the defense: offense keeps it with the shot clock unchanged
+    g.pendingShot = null
+    const at = nearestEdge(g.ballPos), team = (1 - g.lastTouch) as TeamIdx
+    killBall(g, x)
+    queueInbound(g, x, team, at, 1.0, false, team === g.possession ? g.shotClock : 24)
+  } else turnover(g, pl(g, x.lastToucher), 'oob')
+}
+
+/** A player on or over the line touched the ball: it is out, last touched by him. */
+function touchOut(g: Game, x: Scratch, b: Extract<Game['ball'], { mode: 'flight' }>, p: PlayerState): void {
+  g.lastTouch = p.team
+  x.lastToucher = p.id
+  x.looseFromShot = false
+  b.kind = 'loose'
+  ballOut(g, x, b)
 }
 
 /** Bounce pass: re-solve from the floor contact so it still arrives at `arriveAt`. */
@@ -772,6 +784,7 @@ function passChecks(g: Game, x: Scratch, b: Extract<Game['ball'], { mode: 'fligh
     if (g.rng.chance(odds.interceptChance(o, Math.hypot(o.pos.x - bp.x, o.pos.y - bp.y), ps.variant))) { turnover(g, passer, 'steal', o); return }
   }
   if (dist3(bp, { x: to.pos.x, y: to.pos.y, z: heightFt(to.info) * 0.7 }) <= 2.5) {
+    if (outOnTouch(g, to)) { touchOut(g, x, b, to); return }
     setHeld(g, to)
     x.pass = null
     emit(g, 'catch', `${to.info.name} catches the pass`, to)
@@ -784,6 +797,8 @@ function passChecks(g: Game, x: Scratch, b: Extract<Game['ball'], { mode: 'fligh
   }
 }
 
+const outOnTouch = (g: Game, p: PlayerState): boolean => isOut(p.pos, 0.3) && g.inbound?.inbounder !== p.id
+
 function tryGrab(g: Game, x: Scratch, b: Extract<Game['ball'], { mode: 'flight' }>): void {
   const bp = g.ballPos
   if (x.willScore && !x.flight.scored && bp.z > RIM_H - 1) return // about to drop through: no goaltending
@@ -793,6 +808,7 @@ function tryGrab(g: Game, x: Scratch, b: Extract<Game['ball'], { mode: 'flight' 
     && (b.vel.z < 0 || bp.z < 8))
   if (!cands.length) return
   const { p } = cands[g.rng.weighted(cands.map(c => ({ w: c.p.info.r.rebound ** 2 / (0.5 + c.d) * (c.p.action.kind === 'boxOut' ? 1.4 : 1) })))]
+  if (outOnTouch(g, p)) { touchOut(g, x, b, p); return }
   const prevToucher = x.lastToucher
   setHeld(g, p)
   g.reboundSpot = null
