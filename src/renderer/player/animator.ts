@@ -13,7 +13,7 @@ export interface AnimInput {
   velLocal: { fwd: number; side: number }
   action: Action
   upper: 'armSwing' | 'dribble' | 'hold' | 'defense'
-  dribble?: { phase: number; hand: Hand }
+  dribble?: { phase: number; hand: Hand; /** Seconds per bounce, for the floor-spot velocity lead. */ period?: number }
   lookAt?: THREE.Vector3
   /** World positions the ball should be held at, per hand. */
   ik?: { L?: THREE.Vector3; R?: THREE.Vector3; weight: number }
@@ -84,6 +84,11 @@ export class Animator {
   private lastDribble: { phase: number; hand: Hand; speed: number; move?: string } | null = null
   private release = new THREE.Vector3()
   private hasRelease = false
+  /** Floor contact spot captured with the release: fixed in world space for the whole bounce. */
+  private floorFix = new THREE.Vector3()
+  private hasFloor = false
+  private vel = { fwd: 0, side: 0 }
+  private period = 0.5
   private lastPhase = 0
   private dhand: Hand = 'R'
   private animated = POST_BONES.map(() => new THREE.Quaternion())
@@ -112,17 +117,32 @@ export class Animator {
   }
 
   private ctx(hand: Hand, speed: number, move?: string): DribbleCtx {
+    return { socket: this.socket(hand), release: this.release, floor: this.hasFloor ? this.floorFix : this.floorNow(hand, speed, move) }
+  }
+
+  /** Floor spot for the current root pose, led by the ground velocity over the .42-period down leg. */
+  private floorNow(hand: Hand, speed: number, move?: string): THREE.Vector3 {
     const { root, bones } = this.rig
     const q = root.getWorldQuaternion(_q)
-    const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(q), right = new THREE.Vector3(-1, 0, 0).applyQuaternion(q)
+    const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(q), left = new THREE.Vector3(1, 0, 0).applyQuaternion(q)
     const feet = bones.FootL.getWorldPosition(new THREE.Vector3()).add(bones.FootR.getWorldPosition(_w)).multiplyScalar(0.5)
     const rootPos = root.getWorldPosition(new THREE.Vector3()); rootPos.y = 0
-    return { socket: this.socket(hand), release: this.release, floor: floorSpot(rootPos, fwd, right, hand, speed, move, feet) }
+    const f = floorSpot(rootPos, fwd, left.clone().negate(), hand, speed, move, feet)
+    const lead = 0.42 * this.period
+    return f.addScaledVector(fwd, this.vel.fwd * lead).addScaledVector(left, this.vel.side * lead)
+  }
+
+  /** Release capture: the ball's up-leg start (socket) and the floor spot it will hit, both frozen until the next cycle. */
+  private captureRelease(hand: Hand, speed: number, move?: string): void {
+    this.release.copy(this.socket(hand)); this.hasRelease = true
+    this.floorFix.copy(this.floorNow(hand, speed, move)); this.hasFloor = true
   }
 
   update(input: AnimInput): void {
     const { dt } = input
     const { fwd, side } = input.velLocal
+    this.vel = input.velLocal
+    if (input.dribble?.period) this.period = input.dribble.period
     const s = Math.hypot(fwd, side)
     const want = new Map<THREE.AnimationAction, number>()
     const rec: Record<string, number> = {}
@@ -218,7 +238,7 @@ export class Animator {
       // One release per cycle: reset on wrap / contact approach; late-capture from the current socket if the window was skipped.
       if (p < this.lastPhase - 0.01 || p >= 0.88) this.hasRelease = false
       this.lastPhase = p
-      if (!this.hasRelease && p > 0.08 && p < 0.88) { this.release.copy(this.socket(this.dhand)); this.hasRelease = true }
+      if (!this.hasRelease && p > 0.08 && p < 0.88) { this.captureRelease(this.dhand, s, move) }
       for (const [h, w] of [['R', this.modeW.dribbleR], ['L', this.modeW.dribbleR_m]] as const) {
         if (w <= 0) continue
         this.holdBall(h, dribbleBallPos(p, h, this.ctx(h, s, move)), dribbleIk(p) * w * upperBase)
@@ -229,8 +249,8 @@ export class Animator {
     this.rig.root.updateMatrixWorld(true)
     if (dribbleW > 0) {
       this.lastDribble = { phase: this.dphase, hand: this.dhand, speed: s, move }
-      if (this.dphase <= 0.08) { this.release.copy(this.socket(this.dhand)); this.hasRelease = true }
-    } else this.lastDribble = null
+      if (this.dphase <= 0.08) { this.captureRelease(this.dhand, s, move) }
+    } else { this.lastDribble = null; this.hasFloor = false }
   }
 
   private updateShots(input: AnimInput): void {

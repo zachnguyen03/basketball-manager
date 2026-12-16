@@ -72,7 +72,7 @@ export function BroadcastCamera({ mode }: { mode: CamMode }) {
       tl.set(focus.x, 0, -focus.z * 0.3)
       fov = 32
     } else if (mode === 'baseline') {
-      tp.set(attackSide * 68, 16, 0)
+      tp.set(attackSide * 66, 16, 14) // off-axis: the basket support stands dead centre behind the baseline
       tl.copy(PAINT(attackSide))
       fov = 30
     } else {
