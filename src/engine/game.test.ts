@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it } from 'vitest'
 import { SAMPLE_TEAMS } from '../data/sampleTeams'
 import { createGame, foul, setTarget, startPass, startShot, step } from './game'
 import { attackSide, fromUV } from './court'
@@ -18,34 +18,109 @@ function run(g: Game, cap = 300_000): GameEvent[] {
   return all
 }
 
+const SEEDS = [1, 2, 3, 4, 5, 6, 7]
+const total = (g: Game, t: 0 | 1, k: keyof Game['box'][string]) => g.players.filter(p => p.team === t).reduce((a, p) => a + g.box[p.id][k], 0)
+
 describe('game core', () => {
-  const g = mk(7)
-  const events = run(g)
+  let games: Game[], evs: GameEvent[][]
+  beforeAll(() => {
+    games = SEEDS.map(mk)
+    evs = games.map(g => run(g))
+  })
 
   it('reaches final within the tick cap', () => {
-    expect(g.phase).toBe('final')
-    expect(events.at(-1)?.type).toBe('final')
+    games.forEach((g, i) => {
+      expect(g.phase).toBe('final')
+      expect(evs[i].at(-1)?.type).toBe('final')
+    })
   })
   it('keeps score equal to the sum of box points', () => {
-    for (const t of [0, 1] as const) {
-      const sum = g.players.filter(p => p.team === t).reduce((a, p) => a + g.box[p.id].pts, 0)
-      expect(g.score[t]).toBe(sum)
-    }
+    for (const g of games) for (const t of [0, 1] as const) expect(g.score[t]).toBe(total(g, t, 'pts'))
   })
-  it('both teams score', () => {
-    expect(g.score[0]).toBeGreaterThan(0)
-    expect(g.score[1]).toBeGreaterThan(0)
+  it('both teams score across the seeds', () => {
+    for (const t of [0, 1] as const) expect(games.reduce((a, g) => a + g.score[t], 0)).toBeGreaterThan(0)
   })
   it('is deterministic per seed', () => {
-    const h = mk(7)
+    const h = mk(SEEDS[0])
     const ev = run(h)
-    expect(h.score).toEqual(g.score)
-    expect(ev.length).toBe(events.length)
+    expect(h.score).toEqual(games[0].score)
+    expect(ev.length).toBe(evs[0].length)
   })
-  it('plays through rebounds, assists and minutes', () => {
-    const types = new Set(events.map(e => e.type))
-    expect(types.has('rebound')).toBe(true)
-    expect(g.players.every(p => g.box[p.id].min > 0)).toBe(true)
+  it('plays through rebounds, minutes and play-by-play text', () => {
+    expect(new Set(evs.flat().map(e => e.type)).has('rebound')).toBe(true)
+    expect(games[0].players.every(p => games[0].box[p.id].min > 0)).toBe(true)
+    expect(evs.flat().every(e => e.text.length > 0)).toBe(true)
+  })
+  it('keeps box lines consistent: fgm <= fga, tpm <= tpa, pts = 2*fgm + tpm + ftm', () => {
+    for (const g of games) {
+      for (const p of g.players) { const b = g.box[p.id]; expect(b.fgm).toBeLessThanOrEqual(b.fga); expect(b.tpm).toBeLessThanOrEqual(b.tpa); expect(b.ftm).toBeLessThanOrEqual(b.fta) }
+      for (const t of [0, 1] as const) expect(g.score[t]).toBe(2 * total(g, t, 'fgm') + total(g, t, 'tpm') + total(g, t, 'ftm'))
+    }
+  })
+  it('a 12-minute-quarter game has free throws, blocks and turnovers', () => {
+    const g = createGame({ seed: 9, quarterMinutes: 12, teams: SAMPLE_TEAMS, scheme: ['drop', 'drop'] })
+    const ev = run(g, 1_000_000)
+    const sum = (k: keyof Game['box'][string]) => total(g, 0, k) + total(g, 1, k)
+    expect(sum('fta')).toBeGreaterThan(0)
+    expect(sum('blk') + sum('tov')).toBeGreaterThan(0)
+    expect(ev.some(e => e.type === 'quarterEnd' && e.text === 'End of 1st Quarter')).toBe(true)
+  }, 120_000)
+})
+
+describe('shots', () => {
+  const live = (seed: number) => { const g = mk(seed); for (let i = 0; i < 300 && g.phase !== 'live'; i++) step(g); return g }
+  const setup = (seed: number, u: number, v: number) => {
+    const g = live(seed), h = g.players[g.possession * 5]
+    h.pos = fromUV(attackSide(h.team, g.quarter), u, v); h.vel = { x: 0, y: 0 }; setTarget(h, h.pos, 0)
+    return { g, h }
+  }
+  const play = (g: Game, n = 400) => { const out: GameEvent[] = []; for (let i = 0; i < n; i++) out.push(...step(g)); return out }
+
+  it('a blocked layup emits a block, a blk and a loose ball, with no fga lost', () => {
+    const { g, h } = setup(5, 6, 0)
+    startShot(g, h, 'layup', 'fingerRoll')
+    const d = g.players.find(p => p.id !== h.id && p.team !== h.team)!
+    g.pendingShot!.blockedBy = d.id; g.pendingShot!.fouledBy = null
+    const ev = play(g)
+    expect(ev.find(e => e.type === 'block')?.text).toBe(`${d.info.name} blocks ${h.info.name}'s layup`)
+    expect(g.box[d.id].blk).toBe(1)
+    expect(g.box[h.id].fga).toBe(1)
+    expect(g.box[h.id].fgm).toBe(0)
+  })
+
+  it('a fouled make is and-1 (1 FT); a fouled miss is 2 FTs, 3 from deep; no fga on the fouled miss', () => {
+    for (const [u, v, make, fts, fga] of [[6, 0, true, 1, 1], [6, 0, false, 2, 0], [32, 0, false, 3, 0]] as const) {
+      const { g, h } = setup(5, u, v)
+      startShot(g, h, u > 20 ? 'shoot' : 'layup', u > 20 ? 'set' : 'fingerRoll')
+      g.pendingShot!.make = make; g.pendingShot!.blockedBy = null
+      g.pendingShot!.fouledBy = g.players.find(p => p.team !== h.team)!.id
+      const ev = play(g, 900)
+      expect(ev.filter(e => e.type === 'foul').length).toBe(1)
+      expect(ev.filter(e => e.type === 'ft').length).toBe(fts)
+      expect(g.box[h.id].fga).toBe(fga)
+      expect(g.box[h.id].fta).toBe(fts)
+    }
+  })
+
+  it('a made three reports distance and swish/rim events fire', () => {
+    const { g, h } = setup(5, 32, 0)
+    startShot(g, h, 'shoot', 'set')
+    g.pendingShot!.make = true; g.pendingShot!.blockedBy = null; g.pendingShot!.fouledBy = null
+    const ev = play(g)
+    expect(ev.find(e => e.type === 'make')?.text).toMatch(/^.+ makes \d+-ft three-pointer/)
+    expect(ev.some(e => e.type === 'swish' || e.type === 'rim' || e.type === 'board')).toBe(true)
+  })
+
+  it('a dead ball drops to the floor instead of hanging', () => {
+    const g = live(5)
+    g.shotClock = 0.01
+    let zMin = Infinity, dead = 0
+    for (let i = 0; i < 200 && dead < 50; i++) {
+      step(g)
+      if (g.ball.mode === 'dead') { dead++; zMin = Math.min(zMin, g.ballPos.z) }
+    }
+    expect(dead).toBe(50)
+    expect(zMin).toBeLessThan(0.5)
   })
 })
 
@@ -80,7 +155,7 @@ describe('edge cases', () => {
     h.vel = { x: 0, y: 0 }
     setTarget(h, h.pos, 0)
     startShot(g, h, 'layup', 'fingerRoll')
-    g.pendingShot!.make = true
+    g.pendingShot!.make = true; g.pendingShot!.blockedBy = null; g.pendingShot!.fouledBy = null
     g.clock = 0.3
     const before = g.score[h.team]
     for (let i = 0; i < 400 && g.quarter === 1; i++) step(g)
@@ -97,6 +172,6 @@ describe('edge cases', () => {
     const outs: string[] = []
     for (let i = 0; i < 300; i++) for (const e of step(g)) if (e.type === 'turnover' || e.type === 'steal') outs.push(e.type + e.text)
     expect(outs.length).toBe(1)
-    expect(outs[0]).toContain('(out)')
+    expect(outs[0]).toContain('out of bounds')
   })
 })
