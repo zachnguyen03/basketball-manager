@@ -177,7 +177,7 @@ describe('free throws', () => {
     const g = mk(3)
     for (let i = 0; i < 600; i++) step(g) // into live play
     expect(g.phase).toBe('live')
-    const victim = g.players[0], fouler = g.players[5]
+    const victim = g.players[0], fouler = g.players[5], pf0 = g.box[fouler.id].pf, fta0 = g.box[victim.id].fta // play before the foul may already have charged some
     foul(g, fouler, victim, true)
     const seen = new Set<string>()
     let fts = 0
@@ -188,8 +188,8 @@ describe('free throws', () => {
     }
     expect(seen.has('freethrow')).toBe(true)
     expect(fts).toBe(2)
-    expect(g.box[victim.id].fta).toBe(2)
-    expect(g.box[fouler.id].pf).toBe(1)
+    expect(g.box[victim.id].fta - fta0).toBe(2)
+    expect(g.box[fouler.id].pf - pf0).toBe(1)
   })
 })
 

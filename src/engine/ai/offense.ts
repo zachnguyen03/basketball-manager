@@ -354,7 +354,7 @@ function decide(g: Game, h: PlayerState, side: Side): void {
     D.nextRev = g.t + g.rng.range(2, 3)
     if (rev) return doPass(g, h, rev)
   }
-  let probe = 0.9 * sc / 24
+  let probe = 1.45 * sc / 24 // patience: holding for a better look early in the clock
   if (type === 'iso' && D.iso === h.id && g.t - (D.caughtAt ?? g.t) < 4) probe += 0.2
   if (type === 'pnr' && (D.stage ?? 0) < 3) probe += 0.3
   const vals = [probe, shootV, driveV, ...passes.map(o => {
@@ -406,7 +406,7 @@ function fastThink(g: Game, h: PlayerState, side: Side): void {
 
 function handlerThink(g: Game, h: PlayerState, side: Side): void {
   const D = pd(g), type = g.play!.type, sc = urgentClock(g), rim = attackHoop(g, h.team), d = dist(h.pos, rim), top = spot(side, 'top')
-  if (D.hid !== h.id) { D.hid = h.id; D.caughtAt = g.t; D.nextDecide = g.t + 0.3; D.driving = 0 }
+  if (D.hid !== h.id) { D.hid = h.id; D.caughtAt = g.t; D.nextDecide = g.t + (closest(g, h).d > OPEN ? 0 : 0.3); D.driving = 0 } // open at the catch: the shoot-or-not read is made on the catch, before the closeout lands
   if (type === 'fastbreak' && sc >= 4) return fastThink(g, h, side)
   if (!D.arrived && (dist(h.pos, top) < 3 || sc < 8)) D.arrived = true
   if (!D.arrived) return setTarget(h, top, 0.75)
