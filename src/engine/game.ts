@@ -135,7 +135,9 @@ function runClocks(g: Game, x: Scratch): boolean {
     if (g.shotClock <= 0 && h && !g.pendingShot) turnover(g, h, 'shotclock')
   }
   // a shot in progress finishes before the quarter ends; so do free throws
-  if (g.clock <= 0 && !g.ft && !g.pendingShot && g.phase !== 'jumpball') endQuarter(g, x)
+  const b = g.ball
+  const shotLive = b.mode === 'flight' && (b.kind === 'shot' || (b.kind === 'loose' && x.willScore && !x.flight.scored))
+  if (g.clock <= 0 && !g.ft && !g.pendingShot && !shotLive && g.phase !== 'jumpball') endQuarter(g, x)
   return running
 }
 
@@ -557,7 +559,7 @@ function updateFlight(g: Game, x: Scratch): void {
     } else if (ev.type === 'floor') {
       if (b.kind === 'shot') { if (ft) { if (x.ftOpen && !x.flight.scored) ftResolve(g, x, false) } else shotResolved(g, x, b) }
       else if (b.kind === 'pass' && x.pass?.variant === 'bounce' && !x.pass.bounced) rebounce(g, x, b)
-    } else if (ev.type === 'out' && b.kind !== 'pass' && !ft) turnover(g, pl(g, x.lastToucher), 'out')
+    } else if (ev.type === 'out' && !ft) turnover(g, pl(g, x.lastToucher), 'out')
   }
 
   const b = g.ball
