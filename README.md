@@ -53,3 +53,42 @@ nba-manager/
    same phase (cannot drift). In the contact window the ball sits in the hand socket, read after
    animation + IK. In flight the ball leaves from the real hand and blends into the engine trajectory over
    ~0.1 s, so release and catch never pop.
+
+## Rig conventions (`src/renderer/player/rig.ts`)
+
+`buildRig(info, {primary, secondary}) → { root, bones, sockets: {L, R}, H, dispose() }`. Units feet; H = heightIn/12;
+armLen = wingspanFt/2 − .11H. Every `Bone.name` equals its `BoneName`, unique within a rig (AnimationMixer tracks:
+`${boneName}.quaternion`, `Hips.position`). Sockets are named `BallSocketL/R`.
+
+**Hierarchy** (`root` Group → Hips; offsets are local, L side shown, R mirrors x):
+
+```
+Hips (0,.53H,0 under root)
+├─ Spine (0,.05H,0) → Chest (0,.12H,0)
+│   ├─ Neck (0,.13H,0) → Head (0,.045H,0)
+│   ├─ ShoulderL (.025H,.115H,0) → UpperArmL (.085H,0,0) → ForeArmL (0,−.42armLen,0) → HandL (0,−.33armLen,0)
+│   └─ ShoulderR (−.025H,.115H,0) → UpperArmR → ForeArmR → HandR   (same, x mirrored)
+├─ UpLegL (.055H,−.03H,0) → LegL (0,−.235H,0) → FootL (0,−.232H,0) → ToeL (0,−.025H,.105H)
+└─ UpLegR (−.055H,−.03H,0) → LegR → FootR → ToeR
+```
+
+`BONES` lists all 21; `LOWER = [Hips, UpLeg*, Leg*, Foot*, Toe*]`, `UPPER` = the rest (Spine, Chest, Neck, Head, Shoulder/UpperArm/ForeArm/Hand).
+Hips sits at .53H; foot bones at .033H, toes .008H above the floor (shoes reach y = 0).
+
+**Rest pose & axes.** All bones have identity local rotation at rest (standing, arms hanging, palms toward the body).
+Character faces local +Z, its left is +X, up is +Y (root yaw = θ + π/2).
+- UpLeg: +X swings the leg backward (−X = hip flexion, forward). Leg: +X = knee flexion.
+- UpperArm: −X raises the arm forward. ForeArm: −X = elbow flexion.
+- Spine/Chest: +X = lean forward.
+- Left limb: +Z = abduction (outward); right limb: −Z = outward.
+- **Mirror rule**: swap L↔R tracks and negate the Y and Z quaternion components (X, W unchanged); `Hips.position` mirrors x.
+
+**Ball sockets.** `BallSocketL/R` is an Object3D child of the hand at (0, −.6·.25·armLen, 0) + palmNormal·(BALL_R + .04);
+palm normal at rest is −X for the left hand, +X for the right (palms face the body). Read `getWorldPosition` after animation + IK.
+
+**IK** (`ik.ts`): `solveTwoBone(upper, mid, end, target, pole, weight)` — world-space target; `pole` is a world-space point
+the mid joint bends toward (e.g. elbow out/down). Call after the mixer update, before reading sockets. Unreachable
+targets straighten the limb at the target; weight 0 is a no-op, 0..1 slerps from the animated pose.
+
+Meshes are rigid, parented to bones (no skinning), `castShadow`; girth g = sqrt(BMI/25). Number planes need a DOM
+(`document`); without one the rig builds without them. `rig.dispose()` frees geometry/materials/texture.
