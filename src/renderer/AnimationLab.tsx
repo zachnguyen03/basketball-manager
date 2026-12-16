@@ -46,7 +46,7 @@ function Stage({ lab, labRef, onWeights, onXfDone }: { lab: Lab; labRef: React.R
   const animator = useMemo(() => new Animator(rig, lib), [rig, lib])
   const skel = useMemo(() => { const h = new THREE.SkeletonHelper(rig.root); (h.material as THREE.LineBasicMaterial).depthTest = false; return h }, [rig])
   const ball = useRef<THREE.Mesh>(null)
-  const st = useRef({ mixer: null as THREE.AnimationMixer | null, acts: new Map<string, THREE.AnimationAction>(), xf: -1, seen: 0, time: 0, now: 0, frames: 0, dphase: 0 })
+  const st = useRef({ mixer: null as THREE.AnimationMixer | null, acts: new Map<string, THREE.AnimationAction>(), xf: -1, seen: 0, key: '', time: 0, now: 0, frames: 0, dphase: 0 })
   useEffect(() => () => rig.dispose(), [rig])
 
   useEffect(() => {
@@ -62,6 +62,12 @@ function Stage({ lab, labRef, onWeights, onXfDone }: { lab: Lab; labRef: React.R
     if (L.xfToken !== S.seen) { S.seen = L.xfToken; S.xf = S.now }
     const input = { dt, now: S.now, velLocal: { fwd: 0, side: 0 }, action: NONE, upper: 'armSwing' as Upper } as Parameters<Animator['update']>[0]
     let showBall: THREE.Vector3 | null = null
+    // Frozen frames: settle fades with one big step, once per distinct frozen state, so the pose is the same every load.
+    const settle = (l: Lab, inp: typeof input) => {
+      const key = l.frozen ? JSON.stringify([l.mode, l.clip, l.t, l.speed, l.dir, l.upper, l.ik, l.hIn]) : ''
+      if (key && key !== S.key) animator.update({ ...inp, dt: 1 })
+      S.key = key
+    }
 
     if (L.mode === 'clip') {
       if (!S.mixer) S.mixer = new THREE.AnimationMixer(rig.root)
@@ -81,7 +87,7 @@ function Stage({ lab, labRef, onWeights, onXfDone }: { lab: Lab; labRef: React.R
         for (const a of S.acts.values()) a.setEffectiveWeight(0)
         const set = (n: string, w: number) => {
           const d = lib.get(n)!.def.duration, a = raw(n)
-          a.time = L.loop ? ((S.time % d) + d) % d : Math.min(S.time, d)
+          a.time = L.loop ? ((S.time % d) + d) % d : Math.min(S.time, d - 1e-4)
           a.setEffectiveWeight(w)
         }
         set(L.clip, B ? 1 - u : 1)
@@ -96,14 +102,14 @@ function Stage({ lab, labRef, onWeights, onXfDone }: { lab: Lab; labRef: React.R
         input.velLocal = { fwd: L.speed * Math.cos(a), side: L.speed * Math.sin(a) }
         input.upper = L.upper
         if (L.ik) input.ik = { L: IK_BALL, R: IK_BALL, weight: 1 }
-        if (L.frozen) animator.update({ ...input, dt: 1 }) // settle fades before the frozen frame
+        settle(L, input)
       } else {
         const d = lib.get(L.clip)?.def
         const dur = d?.duration ?? 0.5
         if (L.frozen) S.dphase = L.t / dur; else S.dphase = (S.dphase + dt / dur) % 1
         input.upper = 'dribble'
         input.dribble = { phase: S.dphase, hand: L.clip.endsWith('_m') ? 'L' : 'R' }
-        if (L.frozen) animator.update({ ...input, dt: 1 })
+        settle(L, input)
       }
       animator.update(input)
       showBall = L.mode === 'dribble' ? animator.dribbleBall() : L.ik ? IK_BALL : null

@@ -83,6 +83,9 @@ export class Animator {
   private dphase = 0
   private lastDribble: { phase: number; hand: Hand; speed: number; move?: string } | null = null
   private release = new THREE.Vector3()
+  private hasRelease = false
+  private lastPhase = 0
+  private dhand: Hand = 'R'
   private animated = POST_BONES.map(() => new THREE.Quaternion())
   private yaw = 0
   private pitch = 0
@@ -206,19 +209,27 @@ export class Animator {
     this.rig.root.updateMatrixWorld(true)
     this.lookAt(input.lookAt, dt)
 
+    // Dribble IK/ball follow the mode weights (not input.dribble) so they fade with the pose.
+    const move = input.action.kind === 'dribbleMove' ? input.action.variant : undefined
+    if (input.dribble) this.dhand = input.dribble.hand
     const dribbleW = this.modeW.dribbleR + this.modeW.dribbleR_m
-    if (input.dribble && dribbleW > 0) {
-      const hand = input.dribble.hand
-      const ball = dribbleBallPos(this.dphase, hand, this.ctx(hand, s, input.action.kind === 'dribbleMove' ? input.action.variant : undefined))
-      this.holdBall(hand, ball, dribbleIk(this.dphase) * dribbleW * upperBase)
+    if (dribbleW > 0) {
+      const p = this.dphase
+      // One release per cycle: reset on wrap / contact approach; late-capture from the current socket if the window was skipped.
+      if (p < this.lastPhase - 0.01 || p >= 0.88) this.hasRelease = false
+      this.lastPhase = p
+      if (!this.hasRelease && p > 0.08 && p < 0.88) { this.release.copy(this.socket(this.dhand)); this.hasRelease = true }
+      for (const [h, w] of [['R', this.modeW.dribbleR], ['L', this.modeW.dribbleR_m]] as const) {
+        if (w <= 0) continue
+        this.holdBall(h, dribbleBallPos(p, h, this.ctx(h, s, move)), dribbleIk(p) * w * upperBase)
+      }
     }
     if (input.ik) for (const h of ['L', 'R'] as const) { const p = input.ik[h]; if (p) this.holdBall(h, p, input.ik.weight) }
 
     this.rig.root.updateMatrixWorld(true)
-    if (input.dribble) {
-      const move = input.action.kind === 'dribbleMove' ? input.action.variant : undefined
-      this.lastDribble = { phase: this.dphase, hand: input.dribble.hand, speed: s, move }
-      if (this.dphase <= 0.08) this.release.copy(this.socket(input.dribble.hand))
+    if (dribbleW > 0) {
+      this.lastDribble = { phase: this.dphase, hand: this.dhand, speed: s, move }
+      if (this.dphase <= 0.08) { this.release.copy(this.socket(this.dhand)); this.hasRelease = true }
     } else this.lastDribble = null
   }
 
@@ -250,7 +261,7 @@ export class Animator {
           : (dur - sh.t) / Math.max(0.05, action.end - now)
         ts = clamp(ts, 0.5, 2)
       }
-      sh.t = Math.min(dur, sh.t + dt * ts)
+      sh.t = Math.min(dur - 1e-4, sh.t + dt * ts) // exactly dur would wrap to frame 0 (LoopRepeat)
     }
     this.shots = this.shots.filter((s) => s.w > 0 || s.target === 1)
   }

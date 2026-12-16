@@ -52,4 +52,30 @@ describe('Animator', () => {
       else expect(ball.y).toBeCloseTo(0.39, 5)
     }
   })
+
+  it('holds the end pose of a one-shot held past its end (no wrap to frame 0)', () => {
+    const { an, rig } = setup()
+    const act: Action = { ...NONE, kind: 'closeout', variant: '', start: 0, end: 100 }
+    let now = 0
+    for (let i = 0; i < 20; i++) { an.update(inp({ action: act, dt: 0.1, now })); now += 0.1 }
+    an.update(inp({ action: act, dt: 0, now }))
+    // closeout ends in a 65 deg knee bend (x = sin 32.5 = .54); frame 0 is 50 deg (.42)
+    expect(rig.bones.LegL.quaternion.x).toBeGreaterThan(0.52)
+  })
+
+  it('captures the dribble release from the socket when the first frame is past the contact window', () => {
+    const { an } = setup()
+    an.update(inp({ dt: 1, upper: 'dribble', dribble: { phase: 0.25, hand: 'R' } }))
+    const ball = an.dribbleBall()!, sock = an.socket('R')
+    expect(ball.length()).toBeGreaterThan(0.5) // not a path drawn from the origin
+    expect(ball.y).toBeGreaterThan(0.39)
+    expect(ball.y).toBeLessThan(sock.y)
+  })
+
+  it('keeps ball/IK alive while the dribble mode fades out', () => {
+    const { an } = setup()
+    an.update(inp({ dt: 1, upper: 'dribble', dribble: { phase: 0.95, hand: 'R' } }))
+    an.update(inp({ dt: 0.05, upper: 'armSwing' }))
+    expect(an.dribbleBall()).not.toBeNull()
+  })
 })
