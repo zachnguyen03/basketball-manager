@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import { SAMPLE_TEAMS } from '../data/sampleTeams'
-import { createGame, foul, setTarget, startPass, startShot, step, turnover } from './game'
+import { GLANCE_P, createGame, foul, setTarget, startPass, startShot, step, turnover } from './game'
 import { attackSide, fromUV } from './court'
 import type { Game, GameEvent } from './types'
 
@@ -300,7 +300,7 @@ describe('ball-to-body collision', () => {
   // passer (0,0) -> receiver (20,0); defender at `dx` (or nobody near the path when null); everyone pinned
   const lane = (variant: 'chest' | 'lob', dx: number | null) => {
     const g = live(3), t = g.possession
-    g.rng.chance = p => p === 0.1 // GLANCE_P: every torso contact is a hand on the ball; no other roll (steal) fires
+    g.rng.chance = p => p === GLANCE_P // GLANCE_P: every torso contact is a hand on the ball; no other roll (steal) fires
     const from = g.players[t * 5], to = g.players[t * 5 + 1], d = g.players[(1 - t) * 5]
     const pin = (p: Game['players'][number], x: number, y: number) => { p.pos = { x, y }; p.vel = { x: 0, y: 0 }; p.guarding = null }
     const place = () => {
@@ -337,7 +337,31 @@ describe('ball-to-body collision', () => {
   })
 
   it('the receiver is never a deflector: a defender receiver-side catch beats a body hit', () => {
-    const { ev, to } = lane('chest', 20) // defender on top of the receiver
-    expect(ev.filter(e => e.type === 'deflection' && e.player === to.id)).toHaveLength(0)
+    const { ev } = lane('chest', 20) // defender on top of the receiver
+    expect(ev.some(e => e.type === 'catch')).toBe(true)
+    expect(ev.some(e => e.type === 'deflection')).toBe(false)
+  })
+
+  it('PBP text is exactly "<Name> deflects the pass" / "<Name> tips the loose ball"', () => {
+    const { ev, d } = lane('chest', 10)
+    expect(ev.find(e => e.type === 'deflection')!.text).toBe(`${d.info.name} deflects the pass`)
+    const texts = SEEDS.flatMap(s => run(mk(s)).filter(e => e.type === 'deflection').map(e => e.text))
+    expect(texts.some(t => t.endsWith(' tips the loose ball'))).toBe(true)
+    for (const t of texts) expect(t).toMatch(/^[^ ].* (deflects the pass|tips the loose ball)$/)
+  })
+
+  it('a tipped rim bounce stays a rebound: defense recovery is no bad-pass turnover or steal', () => {
+    let tips = 0
+    for (const s of SEEDS) {
+      let last = ''
+      let tipAfterShot = false
+      for (const e of run(mk(s))) {
+        if (e.type === 'deflection' && e.text.endsWith('tips the loose ball') && ['rim', 'board', 'miss', 'block'].includes(last)) { tipAfterShot = true; tips++ }
+        if (e.type === 'steal' && tipAfterShot) expect(e.text).not.toContain('bad pass')
+        if (['rebound', 'make', 'shot', 'turnover', 'steal', 'foul'].includes(e.type)) tipAfterShot = false
+        if (!['pass', 'catch', 'move', 'swish', 'deflection'].includes(e.type)) last = e.type
+      }
+    }
+    expect(tips).toBeGreaterThan(0)
   })
 })

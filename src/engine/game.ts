@@ -16,7 +16,7 @@ import { offenseThink } from './ai/offense'
 
 export const DT = 1 / 60
 const TORSO = 0.6 // ball-contact torso = bodyRadius x this (bodyRadius is the contact-spacing radius, arms included)
-const GLANCE_P = 0.1
+export const GLANCE_P = 0.1
 const OFFENSE_TICK = 0, DEFENSE_TICK = 3 // tick % 6
 
 // ───────────────────────── scratch state (not part of the Game contract) ─────────────────────────
@@ -760,7 +760,7 @@ function bodyCollide(g: Game, x: Scratch, b: Extract<Game['ball'], { mode: 'flig
   const bp = g.ballPos
   for (const p of g.players) {
     if (b.kind === 'pass' && (p.id === b.to || (g.t - (x.pass?.launchT ?? 0) < 0.15 && (p.id === b.from || p.guarding === b.from)))) continue
-    if (g.t - (x.bodyHit.get(p.id) ?? -1) < 0.25 || ['shoot', 'layup', 'dunk'].includes(p.action.kind)) continue // a shooter's own ball (rim bounce) never tips off him
+    if (p.id === g.inbound?.inbounder || g.t - (x.bodyHit.get(p.id) ?? -1) < 0.25 || ['shoot', 'layup', 'dunk'].includes(p.action.kind)) continue // a shooter's own ball (rim bounce) never tips off him
     const hands = p.action.kind === 'contest'
     const jumping = p.z > 0.05
     const box = { pos: p.pos, z: p.z, heightFt: heightFt(p.info), r: bodyRadius(p.info) * TORSO, handR: hands ? 1.4 : bodyRadius(p.info) * TORSO, handTop: reachFt(p.info) + (jumping ? p.z : 0) }
@@ -775,10 +775,10 @@ function bodyCollide(g: Game, x: Scratch, b: Extract<Game['ball'], { mode: 'flig
     x.bodyHit.set(p.id, g.t)
     g.lastTouch = p.team
     x.lastToucher = p.id
-    emit(g, 'deflection', `${hands ? 'H' : 'B'}${p.info.name} ${b.kind === 'pass' ? 'deflects the pass' : 'tips the loose ball'}`, p)
+    emit(g, 'deflection', `${p.info.name} ${b.kind === 'pass' ? 'deflects the pass' : 'tips the loose ball'}`, p)
+    if (b.kind === 'pass') x.looseFromShot = false
     b.kind = 'loose'
     x.pass = null
-    x.looseFromShot = false
     return true
   }
   return false
