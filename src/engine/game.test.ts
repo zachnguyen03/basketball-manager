@@ -300,6 +300,7 @@ describe('ball-to-body collision', () => {
   // passer (0,0) -> receiver (20,0); defender at `dx` (or nobody near the path when null); everyone pinned
   const lane = (variant: 'chest' | 'lob', dx: number | null) => {
     const g = live(3), t = g.possession
+    g.rng.chance = p => p === 0.1 // GLANCE_P: every torso contact is a hand on the ball; no other roll (steal) fires
     const from = g.players[t * 5], to = g.players[t * 5 + 1], d = g.players[(1 - t) * 5]
     const pin = (p: Game['players'][number], x: number, y: number) => { p.pos = { x, y }; p.vel = { x: 0, y: 0 }; p.guarding = null }
     const place = () => {

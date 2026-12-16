@@ -15,11 +15,13 @@ import { defenseThink } from './ai/defense'
 import { offenseThink } from './ai/offense'
 
 export const DT = 1 / 60
+const TORSO = 0.6 // ball-contact torso = bodyRadius x this (bodyRadius is the contact-spacing radius, arms included)
+const GLANCE_P = 0.1
 const OFFENSE_TICK = 0, DEFENSE_TICK = 3 // tick % 6
 
 // ───────────────────────── scratch state (not part of the Game contract) ─────────────────────────
 
-interface PassState { from: string; to: string; variant: PassVariant; alleyOop: boolean; launched: boolean; launchT: number; bounced: boolean; rolled: Set<string> }
+interface PassState { from: string; to: string; variant: PassVariant; alleyOop: boolean; launched: boolean; launchT: number; bounced: boolean; rolled: Set<string>; glanced: Set<string> }
 interface Scratch {
   flight: FlightScratch      // {scored,out} for the ball currently in flight
   jumpWinner: TeamIdx
@@ -410,7 +412,7 @@ const PASS_SPEED: Record<PassVariant, number> = { chest: 38, overhead: 34, bounc
 export function startPass(g: Game, from: PlayerState, to: PlayerState, variant: PassVariant, opts?: { alleyOop?: boolean }): void {
   begin(g, from, 'pass', variant, variant)
   gatherBall(g, from)
-  sx(g).pass = { from: from.id, to: to.id, variant, alleyOop: opts?.alleyOop ?? false, launched: false, launchT: 0, bounced: false, rolled: new Set() }
+  sx(g).pass = { from: from.id, to: to.id, variant, alleyOop: opts?.alleyOop ?? false, launched: false, launchT: 0, bounced: false, rolled: new Set(), glanced: new Set() }
   from.faceTo = { x: to.pos.x, y: to.pos.y }
 }
 
@@ -742,25 +744,38 @@ function updateFlight(g: Game, x: Scratch): void {
 
   const b = g.ball
   if (b.mode !== 'flight' || (g.phase !== 'live' && g.phase !== 'inbound')) return
-  if ((b.kind === 'pass' || b.kind === 'loose') && bodyCollide(g, x, b)) return // the ball is loose for at least this tick
-  if (b.kind === 'pass') passChecks(g, x, b)
-  else if (b.kind === 'loose') tryGrab(g, x, b)
+  if (b.kind === 'pass') {
+    const to = pl(g, b.to!)
+    // inside the receiver's catch radius the catch wins over a body hit
+    if (dist3(g.ballPos, { x: to.pos.x, y: to.pos.y, z: heightFt(to.info) * 0.7 }) > 2.5 && bodyCollide(g, x, b)) return // loose for at least this tick
+    passChecks(g, x, b)
+  } else if (b.kind === 'loose') {
+    tryGrab(g, x, b) // a reachable loose ball is grabbed, not tipped
+    if (g.ball === b && b.kind === 'loose') bodyCollide(g, x, b)
+  }
 }
 
 /** Passes and loose balls bounce off players' bodies/hands; the receiver (always) and passer (first 0.15 s) are exempt. A hit makes the ball loose; tryGrab/out rules decide the rest. */
 function bodyCollide(g: Game, x: Scratch, b: Extract<Game['ball'], { mode: 'flight' }>): boolean {
   const bp = g.ballPos
   for (const p of g.players) {
-    if (b.kind === 'pass' && (p.id === b.to || (p.id === b.from && g.t - (x.pass?.launchT ?? 0) < 0.15))) continue
-    if (g.t - (x.bodyHit.get(p.id) ?? -1) < 0.25) continue
-    const d = Math.hypot(p.pos.x - bp.x, p.pos.y - bp.y)
-    const hands = p.action.kind === 'contest' || p.action.kind === 'closeout' || (p.team !== g.possession && p.guarding !== null && d < 6)
+    if (b.kind === 'pass' && (p.id === b.to || (g.t - (x.pass?.launchT ?? 0) < 0.15 && (p.id === b.from || p.guarding === b.from)))) continue
+    if (g.t - (x.bodyHit.get(p.id) ?? -1) < 0.25 || ['shoot', 'layup', 'dunk'].includes(p.action.kind)) continue // a shooter's own ball (rim bounce) never tips off him
+    const hands = p.action.kind === 'contest'
     const jumping = p.z > 0.05
-    if (!hitBody(bp, b.vel, { pos: p.pos, z: p.z, heightFt: heightFt(p.info), r: bodyRadius(p.info), handR: hands ? 1.4 : bodyRadius(p.info), handTop: reachFt(p.info) + (jumping ? p.z : 0) })) continue
+    const box = { pos: p.pos, z: p.z, heightFt: heightFt(p.info), r: bodyRadius(p.info) * TORSO, handR: hands ? 1.4 : bodyRadius(p.info) * TORSO, handTop: reachFt(p.info) + (jumping ? p.z : 0) }
+    if (!hitBody({ ...bp }, { ...b.vel }, box)) continue
+    // a pass that meets a torso gets a hand on it GLANCE_P of the time, decided once per defender per pass
+    const ps = x.pass
+    if (ps && b.kind === 'pass') {
+      if (ps.glanced.has(p.id)) continue
+      if (!g.rng.chance(GLANCE_P)) { ps.glanced.add(p.id); continue }
+    }
+    hitBody(bp, b.vel, box)
     x.bodyHit.set(p.id, g.t)
     g.lastTouch = p.team
     x.lastToucher = p.id
-    emit(g, 'deflection', `${p.info.name} ${b.kind === 'pass' ? 'deflects the pass' : 'tips the loose ball'}`, p)
+    emit(g, 'deflection', `${hands ? 'H' : 'B'}${p.info.name} ${b.kind === 'pass' ? 'deflects the pass' : 'tips the loose ball'}`, p)
     b.kind = 'loose'
     x.pass = null
     x.looseFromShot = false
