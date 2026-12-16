@@ -176,7 +176,7 @@ export function step(g: Game): GameEvent[] {
 
 /** Returns whether the game clock ran this tick. */
 function runClocks(g: Game, x: Scratch): boolean {
-  const running = g.phase === 'live' || (g.phase === 'inbound' && x.clockInbound)
+  const running = g.phase === 'live' || ((g.phase === 'inbound' || (g.phase === 'dead' && g.afterDead === 'inbound')) && x.clockInbound) // after a make the clock keeps running while the ball is retrieved
   if (running) g.clock = Math.max(0, g.clock - DT)
   if (g.phase === 'live') {
     g.shotClock = Math.max(0, g.shotClock - DT)
