@@ -52,8 +52,11 @@ export function Ball({ ref }: { ref?: Ref<BallHandle> }) {
         if (d) t.copy(d)
         else {
           const l = h.socket('L', _l), r = h.socket('R', _r)
-          if (b.mode === 'held' && l.distanceTo(r) < 1.2) t.copy(l).add(r).multiplyScalar(0.5) // two hands on it
-          else t.copy(b.hand === 'L' ? l : r)
+          t.copy(b.hand === 'L' ? l : r)
+          if (b.mode === 'held') { // two hands on it: blend hand -> midpoint as the hands close (no pop on a one-hand release)
+            const w = THREE.MathUtils.smootherstep(1.4 - l.distanceTo(r), 0.1, 0.5)
+            t.lerp(_l.add(_r).multiplyScalar(0.5), w)
+          }
         }
       } else t.set(s.ball.x, s.ball.z, -s.ball.y)
 

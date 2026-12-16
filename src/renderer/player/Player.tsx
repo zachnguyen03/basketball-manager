@@ -20,6 +20,7 @@ const IK_FWD = 0.32 // held-ball target: chest height, this many H in front of t
 const IK_UP = 0.64
 const IK_SPREAD = 0.3 // ft each hand's socket target sits from the ball centre
 const IK_RAMP = 0.12 // s to fade the held-ball IK in/out
+const CLIP_DRIVEN = new Set(['shoot', 'layup', 'dunk', 'pass']) // actions whose clip animates the arms: no held-ball IK
 
 const _fwd = new THREE.Vector3(), _left = new THREE.Vector3(), _base = new THREE.Vector3()
 
@@ -78,7 +79,7 @@ export function Player({ idx, ref }: { idx: number; ref?: Ref<PlayerHandle> }) {
       // Hands to the ball: both when held (fading out over IK_RAMP); just the catching hand as the pass arrives.
       const ik = input.ik!
       ik.L = ik.R = undefined
-      if (held) {
+      if (held && !CLIP_DRIVEN.has(p.action.kind)) { // shots/passes: the clip drives the hands, the ball rides the sockets
         _fwd.set(c, 0, -sn); _left.set(-sn, 0, -c)
         _base.set(s.pos[idx].x, s.z[idx] + IK_UP * rig.H, -s.pos[idx].y).addScaledVector(_fwd, IK_FWD * rig.H)
         st.vl.copy(_base).addScaledVector(_left, IK_SPREAD)
