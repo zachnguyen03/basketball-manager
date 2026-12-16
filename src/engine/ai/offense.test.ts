@@ -136,8 +136,9 @@ describe('offense AI', () => {
     const D = g.play!.data, h = holder(g)!, m = settled()!
     D.nextDecide = D.nextRev = D.cutCool = 1e9 // the handler holds: no passes, reversals or cuts
     const wall = opponents(g, h).find(o => o.guarding !== h.id && o.guarding !== m.id)!
-    const at = { x: (h.pos.x + m.pos.x) / 2, y: (h.pos.y + m.pos.y) / 2 }
-    const pin = (): void => { wall.pos = { ...at }; wall.vel = { x: 0, y: 0 }; wall.target = { ...at } }
+    const at = { x: (h.pos.x + m.pos.x) / 2, y: (h.pos.y + m.pos.y) / 2 }, at2 = { x: h.pos.x * 0.75 + m.pos.x * 0.25, y: h.pos.y * 0.75 + m.pos.y * 0.25 } // a second body early in the lane: the bounce is still above 1.1 ft there
+    const wall2 = opponents(g, h).find(o => o !== wall && o.guarding !== h.id && o.guarding !== m.id)!
+    const pin = (): void => { for (const [w, a] of [[wall, at], [wall2, at2]] as const) { w.pos = { ...a }; w.vel = { x: 0, y: 0 }; w.target = { ...a } } }
     const open = (): boolean => !laneBlocked(g, h, m, 'chest', 0) || !laneBlocked(g, h, m, 'bounce', 0)
     pin()
     expect(open()).toBe(false)

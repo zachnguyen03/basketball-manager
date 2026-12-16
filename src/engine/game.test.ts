@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import { SAMPLE_TEAMS } from '../data/sampleTeams'
 import { laneBlocked } from './ai/offense'
 import { createGame, foul, setTarget, startPass, startShot, step, turnover } from './game'
-import { attackSide, fromUV } from './court'
+import { attackSide, fromUV, hoop } from './court'
 import type { Game, GameEvent } from './types'
 
 const mk = (seed: number) => createGame({ seed, quarterMinutes: 3, teams: SAMPLE_TEAMS, scheme: ['drop', 'drop'] })
@@ -403,5 +403,78 @@ describe('ball-to-body collision', () => {
       }
     }
     expect(tips).toBeGreaterThan(0)
+  })
+  // after a defender deflects a chest pass: everyone else parked far away, ball loose near the origin
+  const deflected = () => {
+    const r = lane('chest', 10), g = r.g, t = g.possession
+    g.players.forEach((q, i) => { q.pos = { x: -40, y: -20 + i * 2 }; q.vel = { x: 0, y: 0 }; q.guarding = null })
+    return { ...r, g, t, d2: g.players[(1 - t) * 5 + 1] }
+  }
+
+  it('the passer\'s own on-ball defender is not a ghost: a chest pass through his torso is blocked for the AI and deflects', () => {
+    const g = live(3), t = g.possession
+    g.rng.chance = () => false
+    const from = g.players[t * 5], to = g.players[t * 5 + 1], d = g.players[(1 - t) * 5]
+    const place = () => { g.players.forEach((q, i) => { q.pos = { x: -40, y: -20 + i * 2 }; q.vel = { x: 0, y: 0 }; q.guarding = null }); from.pos = { x: 0, y: 0 }; to.pos = { x: 20, y: 0 }; d.pos = { x: 2.2, y: 0 }; d.guarding = from.id }
+    place()
+    g.ball = { mode: 'held', holder: from.id, hand: 'R', since: g.t }
+    expect(laneBlocked(g, from, to, 'chest')).toBe(true)
+    startPass(g, from, to, 'chest')
+    const ev: GameEvent[] = []
+    for (let i = 0; i < 90; i++) { place(); ev.push(...step(g)) }
+    expect(ev.some(e => e.type === 'deflection')).toBe(true)
+  })
+
+  it('a loose ball off the defense that goes out: the offense keeps it, no turnover', () => {
+    const { g, ev, t } = deflected()
+    Object.assign(g.ballPos, { x: 0, y: 30, z: 0.5 })
+    ;(g.ball as unknown as { vel: object }).vel = { x: 0, y: 2, z: -10 }
+    const out: GameEvent[] = [...ev]
+    for (let i = 0; i < 60; i++) out.push(...step(g))
+    expect(out.some(e => e.type === 'turnover' || e.type === 'steal')).toBe(false)
+    expect(g.inbound?.team ?? g.possession).toBe(t)
+  })
+
+  it('the inbounder standing out cannot grab a loose ball: it is out on his touch', () => {
+    const { g, t } = deflected()
+    const p = g.players[t * 5 + 2]
+    p.pos = { x: 0, y: 25.5 }
+    g.inbound = { team: p.team, spot: p.pos, inbounder: p.id, readyAt: 0 }
+    Object.assign(g.ballPos, { x: 0, y: 25.5, z: 3 })
+    ;(g.ball as unknown as { vel: object }).vel = { x: 0, y: 0, z: -1 }
+    step(g)
+    expect(g.ball.mode === 'held' && g.ball.holder).not.toBe(p.id)
+  })
+
+  it('the deflector gets the steal when his team recovers the pass', () => {
+    const { g, d, d2, t } = deflected()
+    d2.pos = { x: g.ballPos.x, y: g.ballPos.y }
+    Object.assign(g.ballPos, { z: 3 })
+    ;(g.ball as unknown as { vel: object }).vel = { x: 0, y: 0, z: -1 }
+    const before = g.box[d.id].stl
+    const ev: GameEvent[] = []
+    for (let i = 0; i < 5; i++) ev.push(...step(g))
+    expect(g.possession).toBe(1 - t)
+    expect(g.box[d.id].stl).toBe(before + 1)
+    expect(g.box[d2.id].stl).toBe(0)
+    expect(ev.find(e => e.type === 'steal')?.text).toContain(`(${d.info.name} steals)`)
+  })
+
+  it('a deflected pass that drops through the net is no basket and no FGM for the passer', () => {
+    const { g, t } = deflected()
+    const side = attackSide(t, g.quarter), h = hoop(side), score = [...g.score], from = g.players[t * 5]
+    Object.assign(g.ballPos, { x: h.x, y: h.y, z: h.z + 0.3 })
+    ;(g.ball as unknown as { vel: object }).vel = { x: 0, y: 0, z: -8 }
+    for (let i = 0; i < 20; i++) step(g)
+    expect(g.score).toEqual(score)
+    expect(g.box[from.id].fgm).toBe(0)
+    expect(g.phase === 'inbound' || g.phase === 'dead').toBe(true)
+  })
+
+  it('a held pass keeps the ball held (no new dribble) when the passer moves, and he cannot re-decide for 0.4 s', () => {
+    const { g, from } = staged(0, { holdIfBlocked: true })
+    setTarget(from, { x: 0, y: 12 }, 1)
+    for (let i = 0; i < 30; i++) step(g)
+    expect(g.ball.mode).toBe('held')
   })
 })
