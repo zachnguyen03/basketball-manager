@@ -22,6 +22,27 @@ describe('offense AI', () => {
     expect(screens).toBeGreaterThan(0)
   })
 
+  it('a real pnr screens a defender (drop: beatenUntil rises; switch: guarding swaps)', () => {
+    const near = (g: Game, d: Game['players'][number]) => g.players.some(s => s.team !== d.team && s.action.kind === 'screen' && Math.hypot(s.pos.x - d.pos.x, s.pos.y - d.pos.y) <= 2.2)
+    let beaten = 0, swaps = 0
+    for (const seed of [1, 2, 3, 4]) {
+      const g = mk(seed, 12, ['drop', 'switch'])
+      g.forcedPlay = 'pnr'
+      const prevB = g.players.map(p => p.beatenUntil), prevG = g.players.map(p => p.guarding)
+      run(g, 90, g => {
+        g.players.forEach((p, i) => {
+          // scheme is per defending team: team 0 defends with drop, team 1 with switch
+          const wasAfterDefenseTick = g.tick % 6 === 3
+          if (p.team === 0 && p.beatenUntil > prevB[i] && near(g, p)) beaten++
+          if (p.team === 1 && !wasAfterDefenseTick && p.guarding !== prevG[i] && near(g, p)) swaps++
+          prevB[i] = p.beatenUntil; prevG[i] = p.guarding
+        })
+      })
+    }
+    expect(beaten).toBeGreaterThan(0)
+    expect(swaps).toBeGreaterThan(0)
+  })
+
   it('forced post produces a post entry pass to the poster', () => {
     let entries = 0
     for (const seed of [1, 2, 3]) {

@@ -136,12 +136,6 @@ function buildPlan(g: Game, h: PlayerState, side: Side): Plan {
     }
     case 'pnr': {
       const scr = find(g, D!.screener)
-      if (scr && scr !== h && !D!.stage && D!.arrived) { // handler is at the top: start the screen
-        const def = onBall(g, h)
-        D!.drv = dot(perpLeft(norm(sub(rim, def.pos))), sub(scr.pos, def.pos)) >= 0 ? 1 : -1
-        D!.stage = 1; D!.stageAt = g.t
-      }
-      if (scr && D!.stage === 2 && scr.action.kind !== 'screen') D!.stage = 3 // screen used
       if (!scr || scr === h || !D!.stage) { fill(g, side, plan, off, five); break }
       const others = off.filter(p => p !== scr)
       let taken = five
@@ -153,29 +147,12 @@ function buildPlan(g: Game, h: PlayerState, side: Side): Plan {
           taken = five.filter(s => s !== pop)
         }
       } else if (D!.stage === 1) {
-        const def = onBall(g, h), axis = norm(sub(rim, def.pos))
-        put(plan, scr, add(def.pos, scale(perpLeft(axis), D!.drv! * 2.2)), 1, 'screener')
-        if (scr.action.kind === 'none' && (dist(scr.pos, plan.get(scr)!.pos) < 1.2 || g.t - D!.stageAt! > 3)) {
-          startScreen(g, scr, 1.6); D!.stage = 2; D!.stageAt = g.t
-        }
+        put(plan, scr, screenSpot(g, h, D!), 1, 'screener')
       }
       fill(g, side, plan, others, taken)
       break
     }
     case 'motion': {
-      if (D!.cut && g.t >= D!.cut.until) { D!.cut = null; D!.cutCool = g.t + 3 }
-      if (!D!.cut && g.t >= (D!.cutCool ?? 0)) {
-        for (const p of off) {
-          const def = opponents(g, h).find(o => o.guarding === p.id)
-          if (p.role === 'corner' || p.action.kind !== 'none' || !def) continue
-          const watching = !!def.faceTo && dist(def.faceTo, g.ballPos) < 1.5
-          if ((dist(def.pos, p.pos) > 4 || watching) && g.rng.chance(0.15)) {
-            const n: SpotName = g.rng.chance(1 / 3) ? 'rim' : toUV(side, p.pos).v > 0 ? 'dunkerL' : 'dunkerR'
-            D!.cut = { id: p.id, until: g.t + 1.5, dest: spot(side, n) }
-            break
-          }
-        }
-      }
       const cutter = D!.cut ? find(g, D!.cut.id) : undefined
       if (cutter && D!.cut) put(plan, cutter, D!.cut.dest, 1, 'cutter', false, faceRim)
       fill(g, side, plan, off.filter(p => p !== cutter), five)
@@ -185,6 +162,43 @@ function buildPlan(g: Game, h: PlayerState, side: Side): Plan {
   }
   spacing(side, plan)
   return plan
+}
+
+/** Where the pnr screener sets up: 1.7 ft from the handler's defender, on the drive side. */
+function screenSpot(g: Game, h: PlayerState, D: PD): Vec2 {
+  const def = onBall(g, h)
+  return add(def.pos, scale(perpLeft(norm(sub(attackHoop(g, h.team), def.pos))), D.drv! * 1.7))
+}
+
+/** Play state transitions (pnr stages, motion cuts): the only place besides handler decisions that acts or rolls the RNG. */
+function advancePlay(g: Game, h: PlayerState, side: Side): void {
+  const D = pd(g), rim = attackHoop(g, h.team)
+  if (g.play!.type === 'pnr') {
+    const scr = find(g, D.screener)
+    if (!scr || scr === h) return
+    if (!D.stage && D.arrived) { // handler is at the top: start the screen
+      const def = onBall(g, h)
+      D.drv = dot(perpLeft(norm(sub(rim, def.pos))), sub(scr.pos, def.pos)) >= 0 ? 1 : -1
+      D.stage = 1; D.stageAt = g.t
+    }
+    if (D.stage === 1 && scr.action.kind === 'none' && (dist(scr.pos, screenSpot(g, h, D)) < 1.2 || g.t - D.stageAt! > 3)) {
+      startScreen(g, scr, 1.6); D.stage = 2; D.stageAt = g.t
+    }
+    if (D.stage === 2 && scr.action.kind !== 'screen') D.stage = 3 // screen used
+  } else if (g.play!.type === 'motion') {
+    if (D.cut && g.t >= D.cut.until) { D.cut = null; D.cutCool = g.t + 3 }
+    if (D.cut || g.t < (D.cutCool ?? 0)) return
+    for (const p of teammates(g, h)) {
+      const def = opponents(g, h).find(o => o.guarding === p.id)
+      if (p.role === 'corner' || p.action.kind !== 'none' || !def) continue
+      const watching = !!def.faceTo && dist(def.faceTo, g.ballPos) < 1.5
+      if ((dist(def.pos, p.pos) > 4 || watching) && g.rng.chance(0.15)) {
+        const n: SpotName = g.rng.chance(1 / 3) ? 'rim' : toUV(side, p.pos).v > 0 ? 'dunkerL' : 'dunkerR'
+        D.cut = { id: p.id, until: g.t + 1.5, dest: spot(side, n) }
+        break
+      }
+    }
+  }
 }
 
 // ───────────────────────── shots, passes, moves ─────────────────────────
@@ -312,7 +326,12 @@ function postThink(g: Game, h: PlayerState, side: Side): void {
     h.faceTo = add(h.pos, sub(h.pos, rim))
     return
   }
-  D.postPlan ??= h.info.r.strength - onBall(g, h).info.r.strength >= 10 ? 'drop' : h.info.r.close >= 60 ? 'hook' : 'fade'
+  if (!D.postPlan) { // equal-weight pick among the eligible finishes
+    const opts: NonNullable<PD['postPlan']>[] = ['fade']
+    if (h.info.r.close >= 60) opts.push('hook')
+    if (h.info.r.strength - onBall(g, h).info.r.strength >= 10) opts.push('drop')
+    D.postPlan = g.rng.pick(opts)
+  }
   if (D.postPlan === 'drop' || d < 4) { D.driving ||= g.t + 2; driveStep(g, h, side) } else startShot(g, h, 'shoot', D.postPlan === 'hook' ? 'hook' : 'fadeaway')
 }
 
@@ -423,6 +442,7 @@ export function offenseThink(g: Game): void {
   if (!handler) return
   const live = g.phase === 'live', holding = h === handler
   if (live && holding) managePlay(g, handler, side)
+  if (live && holding && g.play) advancePlay(g, handler, side)
   apply(g, buildPlan(g, handler, side))
   handler.role = 'handler'
   if (!live || !holding || handler.action.kind !== 'none') return
