@@ -9,7 +9,7 @@ import { clamp, dist, fromAngle, lerp, norm } from './vec'
 import { BALL_R, RIM_H, attackSide, fromUV, hoop, isOut, isThree, spot, toUV } from './court'
 import { TIMING, heightFt, maxJump, reachFt } from './timing'
 import { G, simulateFlight, solveShot, stepBall } from './physics'
-import { movePlayer } from './movement'
+import { bodyRadius, movePlayer, resolveContacts } from './movement'
 import * as odds from './odds'
 import { defenseThink } from './ai/defense'
 import { offenseThink } from './ai/offense'
@@ -159,6 +159,7 @@ export function step(g: Game): GameEvent[] {
     if (x.burst && g.t < x.burst.until) pl(g, x.burst.id).urgency = 1.1
   }
   for (const p of g.players) movePlayer(p, g, DT)
+  resolveContacts(g, DT)
   updateActions(g)
   updateBall(g, x)
   if (clockRan) for (const p of g.players) g.box[p.id].min += DT / 60
@@ -477,8 +478,8 @@ function applyScreens(g: Game, x: Scratch): void {
   const def = onBall(g, h)
   for (const s of teammates(g, h)) {
     const key = `${s.id}:${s.action.start}`
-    if (s.action.kind !== 'screen' || dist(s.pos, def.pos) > 2.2 || x.screened.has(key)) continue
-    x.screened.add(key)
+    if (s.action.kind !== 'screen' || dist(s.pos, def.pos) > bodyRadius(s.info) + bodyRadius(def.info) + 0.4 || x.screened.has(key)) continue
+    x.screened.add(key);
     if (g.cfg.scheme[def.team] === 'switch') {
       const sd = opponents(g, h).find(o => o.guarding === s.id)
       if (sd) { sd.guarding = h.id; def.guarding = s.id }

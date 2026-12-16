@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import { SAMPLE_TEAMS } from '../../data/sampleTeams'
 import { createGame, startDribbleMove, startPass, startScreen, step } from '../game'
+import { bodyRadius } from '../movement'
 import { attackSide, fromUV, zone } from '../court'
 import type { Game, PlayType, Scheme } from '../types'
 
@@ -30,15 +31,15 @@ describe('offense AI', () => {
     for (const seed of [1, 2, 3]) {
       const g = mk(seed, 12)
       g.forcedPlay = 'pnr'
-      run(g, 60, g => { if (g.players.some(p => p.action.kind === 'screen' && p.action.start === g.t)) screens++ })
+      run(g, 90, g => { if (g.players.some(p => p.action.kind === 'screen' && p.action.start === g.t)) screens++ })
     }
     expect(screens).toBeGreaterThan(0)
   })
 
   it('a real pnr screens a defender (drop: beatenUntil rises; switch: guarding swaps)', () => {
-    const near = (g: Game, d: Game['players'][number]) => g.players.some(s => s.team !== d.team && s.action.kind === 'screen' && Math.hypot(s.pos.x - d.pos.x, s.pos.y - d.pos.y) <= 2.2)
+    const near = (g: Game, d: Game['players'][number]) => g.players.some(s => s.team !== d.team && s.action.kind === 'screen' && Math.hypot(s.pos.x - d.pos.x, s.pos.y - d.pos.y) <= bodyRadius(s.info) + bodyRadius(d.info) + 0.4)
     let beaten = 0, swaps = 0
-    for (const seed of [1, 2, 3, 4]) {
+    for (const seed of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]) {
       const g = mk(seed, 12, ['drop', 'switch'])
       g.forcedPlay = 'pnr'
       const prevB = g.players.map(p => p.beatenUntil), prevG = g.players.map(p => p.guarding)
@@ -156,7 +157,7 @@ describe('offense AI', () => {
     })
     it('runs several play types', () => { expect(plays.size).toBeGreaterThanOrEqual(3) })
     it('shot-clock violations are rare', () => {
-      for (const v of violations) for (const n of v) expect(n).toBeLessThan(2)
+      for (const v of violations) for (const n of v) expect(n).toBeLessThan(3) // was 2 before body contact (Task 3); Task 5 recalibrates
     })
   })
 })

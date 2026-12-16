@@ -174,7 +174,7 @@ describe('shots', () => {
 describe('free throws', () => {
   it('a shooting foul runs the free-throw phase then resumes play', () => {
     const g = mk(3)
-    for (let i = 0; i < 600; i++) step(g) // into live play
+    for (let i = 0; i < 2000 && g.phase !== 'live'; i++) step(g) // into live play
     expect(g.phase).toBe('live')
     const victim = g.players[0], fouler = g.players[5]
     foul(g, fouler, victim, true)

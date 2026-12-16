@@ -5,6 +5,7 @@ import type { Side } from '../court'
 import { add, clamp, dist, dot, lerp, norm, scale, sub } from '../vec'
 import { TIMING, reachFt } from '../timing'
 import { handCheckFoul } from '../odds'
+import { bodyRadius } from '../movement'
 import { attackHoop, foul, holder, looseSpot, setTarget, startBoxOut, startCloseout, startContest, startRebound } from '../game'
 import { segDist } from './offense'
 
@@ -43,11 +44,11 @@ function offBall(p: PlayerState, M: Vec2, B: Vec2, R: Vec2): Vec2 {
   return add(M, add(toward(M, R, 2), toward(M, B, 1))) // sag
 }
 
-function onBallSpot(man: PlayerState, R: Vec2, side: Side): Vec2 {
-  const hd = toward(man.pos, R, 1)
-  if (dot(man.vel, hd) > 10) return add(add(man.pos, scale(man.vel, 0.25)), scale(hd, 2.2)) // drive: cut him off
+function onBallSpot(man: PlayerState, R: Vec2, side: Side, guard: PlayerState): Vec2 {
+  const hd = toward(man.pos, R, 1), floor = bodyRadius(guard.info) + bodyRadius(man.info) + 0.3
+  if (dot(man.vel, hd) > 10) return add(add(man.pos, scale(man.vel, 0.25)), scale(hd, Math.max(2.2, floor))) // drive: cut him off
   const { u } = toUV(side, man.pos), three = man.info.r.three
-  return add(man.pos, scale(hd, 3 + (three < 60 && u > 22 ? 2.5 : 0) + (u > 30 ? 3 : 0) - (three >= 80 ? 0.7 : 0)))
+  return add(man.pos, scale(hd, Math.max(floor, 3 + (three < 60 && u > 22 ? 2.5 : 0) + (u > 30 ? 3 : 0) - (three >= 80 ? 0.7 : 0))))
 }
 
 /** At a possession change defender slot i guards opponent slot i; nothing else reassigns (screens switch in game.ts). */
@@ -129,11 +130,11 @@ export function defenseThink(g: Game): void {
     if (!free(p) && !(p.action.kind === 'boxOut' && st.box.has(p.id))) continue
     const man = pl(g, p.guarding)!
     let pos: Vec2, urg = 1, face: Vec2 | null = B
-    const manSpot = (): Vec2 => (man === h ? onBallSpot(man, R, side) : offBall(p, man.pos, B, R))
+    const manSpot = (): Vec2 => (man === h ? onBallSpot(man, R, side, p) : offBall(p, man.pos, B, R))
 
     if (shotFlight) {
       const loose = b.kind === 'loose' || b.touchedRim, at = looseSpot(g)
-      if (st.box.has(p.id) && p.action.kind === 'boxOut' && !loose) { pos = add(man.pos, toward(man.pos, R, 1.5)); face = xy(man.pos) } // hold the box-out
+      if (st.box.has(p.id) && p.action.kind === 'boxOut' && !loose) { pos = add(man.pos, toward(man.pos, R, bodyRadius(p.info) + bodyRadius(man.info) + 0.1)); face = xy(man.pos) } // hold the box-out
       else if (loose && (st.box.has(p.id) || dist(p.pos, at) < 14 || p === nearest)) {
         pos = at; face = null
         if (dist(p.pos, g.ballPos) < 4 && g.ballPos.z < reachFt(p.info) + 2 && (b.vel.z < 0 || g.ballPos.z < 8)) startRebound(g, p)

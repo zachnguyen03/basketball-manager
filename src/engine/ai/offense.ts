@@ -4,6 +4,7 @@ import type { Vec2 } from '../vec'
 import { attackSide, isThree, spot, toUV, zone } from '../court'
 import { add, dist, dot, norm, perpLeft, scale, sub } from '../vec'
 import { attackHoop, holder, looseSpot, onBall, opponents, setTarget, startDribbleMove, startPass, startScreen, startShot, teammates } from '../game'
+import { bodyRadius } from '../movement'
 import { maxJump, reachFt } from '../timing'
 import { interceptChance, shotMake } from '../odds'
 
@@ -149,7 +150,7 @@ function buildPlan(g: Game, h: PlayerState, side: Side): Plan {
           taken = five.filter(s => s !== pop)
         }
       } else if (D!.stage === 1) {
-        put(plan, scr, screenSpot(g, h, D!), 1, 'screener')
+        put(plan, scr, screenSpot(g, h, scr, D!), 1, 'screener')
       }
       fill(g, side, plan, others, taken)
       break
@@ -166,10 +167,10 @@ function buildPlan(g: Game, h: PlayerState, side: Side): Plan {
   return plan
 }
 
-/** Where the pnr screener sets up: 1.7 ft from the handler's defender, on the drive side. */
-function screenSpot(g: Game, h: PlayerState, D: PD): Vec2 {
+/** Where the pnr screener sets up: r_s + r_d + 0.1 from the handler's defender, on the drive side. */
+function screenSpot(g: Game, h: PlayerState, s: PlayerState, D: PD): Vec2 {
   const def = onBall(g, h)
-  return add(def.pos, scale(perpLeft(norm(sub(attackHoop(g, h.team), def.pos))), D.drv! * 1.7))
+  return add(def.pos, scale(perpLeft(norm(sub(attackHoop(g, h.team), def.pos))), D.drv! * (bodyRadius(s.info) + bodyRadius(def.info) + 0.1)))
 }
 
 /** Play state transitions (pnr stages, motion cuts): the only place besides handler decisions that acts or rolls the RNG. */
@@ -183,7 +184,7 @@ function advancePlay(g: Game, h: PlayerState, side: Side): void {
       D.drv = dot(perpLeft(norm(sub(rim, def.pos))), sub(scr.pos, def.pos)) >= 0 ? 1 : -1
       D.stage = 1; D.stageAt = g.t
     }
-    if (D.stage === 1 && scr.action.kind === 'none' && (dist(scr.pos, screenSpot(g, h, D)) < 1.2 || g.t - D.stageAt! > 3)) {
+    if (D.stage === 1 && scr.action.kind === 'none' && (dist(scr.pos, screenSpot(g, h, scr, D)) < 1.2 || g.t - D.stageAt! > 3)) {
       startScreen(g, scr, 1.6); D.stage = 2; D.stageAt = g.t
     }
     if (D.stage === 2 && scr.action.kind !== 'screen') D.stage = 3 // screen used
