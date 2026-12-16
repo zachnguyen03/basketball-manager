@@ -40,7 +40,11 @@ export class MatchRunner {
     const events: GameEvent[] = []
     if (this.paused) return { alpha: 1, events }
     this.acc += Math.min(realDt, 0.25) * this.speed
-    while (this.acc >= DT) { this.acc -= DT; this.prev = snapshot(this.game); events.push(...step(this.game)) }
+    while (this.acc >= DT) {
+      this.acc -= DT
+      if (this.acc < DT) this.prev = snapshot(this.game) // only the last step's pre-state is ever interpolated from
+      events.push(...step(this.game))
+    }
     return { alpha: this.acc / DT, events }
   }
 
