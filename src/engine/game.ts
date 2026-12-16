@@ -1,0 +1,624 @@
+import type {
+  Action, ActionKind, Game, GameConfig, GameEvent, Hand, KeyName, MoveVariant, PassVariant, Phase, PlayerState, TeamIdx,
+} from './types'
+import type { Vec2, Vec3 } from './vec'
+import type { Side } from './court'
+import type { BallState as FlightScratch } from './physics'
+import { Rng } from './rng'
+import { clamp, dist, fromAngle, lerp } from './vec'
+import { BALL_R, RIM_H, attackSide, fromUV, hoop, isThree, spot, zone } from './court'
+import { TIMING, heightFt, maxJump, reachFt } from './timing'
+import { G, solveShot, stepBall } from './physics'
+import { movePlayer } from './movement'
+import * as odds from './odds'
+import { defenseThink } from './ai/defense'
+import { offenseThink } from './ai/offense'
+
+export const DT = 1 / 60
+const OFFENSE_TICK = 0, DEFENSE_TICK = 3 // tick % 6
+
+// ───────────────────────── scratch state (not part of the Game contract) ─────────────────────────
+
+interface PassState { from: string; to: string; variant: PassVariant; alleyOop: boolean; launched: boolean; bounced: boolean; rolled: Set<string> }
+interface Scratch {
+  flight: FlightScratch      // {scored,out} for the ball currently in flight
+  jumpWinner: TeamIdx
+  clockInbound: boolean      // clock runs during this inbound (after a made basket)
+  willScore: boolean         // the in-flight shot was solved as a make
+  looseFromShot: boolean     // a grab of the current loose ball is a rebound
+  shotLaunched: boolean
+  ftOpen: boolean            // a free-throw attempt is in flight / unresolved
+  pass: PassState | null
+  lastToucher: string
+}
+const scratch = new WeakMap<Game, Scratch>()
+const sx = (g: Game): Scratch => scratch.get(g)!
+
+// ───────────────────────── helpers ─────────────────────────
+
+const noAction = (hand: Hand): Action => ({ kind: 'none', variant: '', hand, start: 0, end: 0, keys: {}, jumpHeight: 0 })
+const pl = (g: Game, id: string): PlayerState => g.players.find(p => p.id === id)!
+const dist3 = (a: Vec3, b: Vec3): number => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z)
+const flip = (h: Hand): Hand => (h === 'R' ? 'L' : 'R')
+
+export function holder(g: Game): PlayerState | null {
+  return g.ball.mode === 'held' || g.ball.mode === 'dribble' ? pl(g, g.ball.holder) : null
+}
+export const offense = (g: Game): TeamIdx => g.possession
+export const teammates = (g: Game, p: PlayerState): PlayerState[] => g.players.filter(q => q.team === p.team && q !== p)
+export const opponents = (g: Game, p: PlayerState): PlayerState[] => g.players.filter(q => q.team !== p.team)
+export const attackHoop = (g: Game, team: TeamIdx): Vec3 => hoop(attackSide(team, g.quarter))
+
+function emit(g: Game, type: GameEvent['type'], text: string, p?: PlayerState, side?: Side): void {
+  g.events.push({ t: g.t, q: g.quarter, clock: g.clock, type, team: p?.team, player: p?.id, side, text })
+}
+
+/** Point just outside the nearest boundary line. */
+function nearestEdge(p: Vec2): Vec2 {
+  const cx = clamp(p.x, -47, 47), cy = clamp(p.y, -25, 25)
+  return 47 - Math.abs(cx) < 25 - Math.abs(cy)
+    ? { x: Math.sign(cx || 1) * 48.5, y: cy }
+    : { x: cx, y: Math.sign(cy || 1) * 26.5 }
+}
+
+function setPossession(g: Game, team: TeamIdx): void {
+  if (g.possession !== team) { g.possession = team; g.play = null }
+}
+
+function setHeld(g: Game, p: PlayerState): void {
+  g.ball = { mode: 'held', holder: p.id, hand: p.action.hand, since: g.t }
+  g.lastTouch = p.team
+  sx(g).lastToucher = p.id
+}
+
+// ───────────────────────── creation ─────────────────────────
+
+export function createGame(cfg: GameConfig): Game {
+  const rng = new Rng(cfg.seed)
+  const players: PlayerState[] = []
+  const box: Game['box'] = {}
+  cfg.teams.forEach((team, ti) => team.players.forEach((info, slot) => {
+    const sgn = ti === 0 ? -1 : 1
+    const pos = slot === 4 ? { x: sgn * 1.5, y: 0 } : { x: sgn * (8 + (slot % 2) * 3), y: -10.5 + 7 * slot }
+    players.push({
+      id: info.id, team: ti as TeamIdx, slot, info, pos, vel: { x: 0, y: 0 }, facing: ti === 0 ? 0 : Math.PI, z: 0,
+      target: { ...pos }, urgency: 0, faceTo: null, action: noAction(rng.chance(0.2) ? 'L' : 'R'), guarding: null, role: '', beatenUntil: 0,
+    })
+    box[info.id] = { min: 0, pts: 0, fgm: 0, fga: 0, tpm: 0, tpa: 0, ftm: 0, fta: 0, oreb: 0, dreb: 0, ast: 0, stl: 0, blk: 0, tov: 0, pf: 0 }
+  }))
+  const g: Game = {
+    cfg, rng, tick: 0, t: 0, quarter: 1, clock: cfg.quarterMinutes * 60, shotClock: 24,
+    phase: 'jumpball', phaseUntil: 1.2, afterDead: null, possession: 0, score: [0, 0], teamFouls: [0, 0],
+    players, ball: { mode: 'dead' }, ballPos: { x: 0, y: 0, z: 6 }, box, play: null, forcedPlay: null,
+    lastPass: null, pendingShot: null, ft: null, inbound: null, reboundSpot: null, transitionUntil: 0, lastTouch: 0, events: [],
+  }
+  scratch.set(g, {
+    flight: { scored: false }, jumpWinner: 0, clockInbound: false, willScore: false, looseFromShot: false,
+    shotLaunched: false, ftOpen: false, pass: null, lastToucher: players[0].id,
+  })
+  return g
+}
+
+// ───────────────────────── step ─────────────────────────
+
+export function step(g: Game): GameEvent[] {
+  g.events = []
+  if (g.phase === 'final') return g.events
+  g.tick++
+  g.t += DT
+  const x = sx(g)
+
+  const clockRan = runClocks(g, x)
+  if ((g.phase as Phase) === 'final') return g.events
+  runPhase(g, x)
+
+  if (g.phase === 'live' || g.phase === 'inbound') {
+    if (g.tick % 6 === OFFENSE_TICK) offenseThink(g)
+    if (g.tick % 6 === DEFENSE_TICK) defenseThink(g)
+  }
+  for (const p of g.players) movePlayer(p, g, DT)
+  updateActions(g)
+  updateBall(g, x)
+  if (clockRan) for (const p of g.players) g.box[p.id].min += DT / 60
+  return g.events
+}
+
+// ───────────────────────── clocks ─────────────────────────
+
+/** Returns whether the game clock ran this tick. */
+function runClocks(g: Game, x: Scratch): boolean {
+  const running = g.phase === 'live' || (g.phase === 'inbound' && x.clockInbound)
+  if (running) g.clock = Math.max(0, g.clock - DT)
+  if (g.phase === 'live') {
+    g.shotClock = Math.max(0, g.shotClock - DT)
+    const h = holder(g)
+    if (g.shotClock <= 0 && h && !g.pendingShot) turnover(g, h, 'shotclock')
+  }
+  // a shot in progress finishes before the quarter ends; so do free throws
+  if (g.clock <= 0 && !g.ft && !g.pendingShot && g.phase !== 'jumpball') endQuarter(g, x)
+  return running
+}
+
+function endQuarter(g: Game, x: Scratch): void {
+  emit(g, 'quarterEnd', `End of quarter ${g.quarter}`)
+  if (g.quarter >= 4 && g.score[0] !== g.score[1]) {
+    g.phase = 'final'
+    g.ball = { mode: 'dead' }
+    emit(g, 'final', `Final: ${g.score[0]}-${g.score[1]}`)
+    return
+  }
+  g.quarter++
+  g.clock = g.quarter > 4 ? 300 : g.cfg.quarterMinutes * 60
+  g.teamFouls = [0, 0]
+  g.shotClock = 24
+  g.pendingShot = null
+  x.pass = null
+  x.clockInbound = false
+  // Q2/Q3: jump-ball loser, Q4 and OT: winner
+  const team = (g.quarter === 2 || g.quarter === 3 ? 1 - x.jumpWinner : x.jumpWinner) as TeamIdx
+  const own = -attackSide(team, g.quarter) as Side, theirs = -own as Side
+  for (const p of g.players) {
+    p.pos = p.team === team ? fromUV(own, 10 + 4 * p.slot, -8 + 4 * p.slot) : fromUV(theirs, 20 + 3 * p.slot, -8 + 4 * p.slot)
+    p.vel = { x: 0, y: 0 }
+    p.target = { ...p.pos }
+  }
+  g.inbound = { team, spot: fromUV(own, -1.5, 3), inbounder: '', readyAt: 0 }
+  beginInbound(g)
+}
+
+// ───────────────────────── phases ─────────────────────────
+
+function enterDead(g: Game, secs: number, after: Game['afterDead']): void {
+  g.phase = 'dead'
+  g.phaseUntil = g.t + secs
+  g.afterDead = after
+}
+
+function resetPlayers(g: Game): void {
+  for (const p of g.players) { p.action = noAction(p.action.hand); p.faceTo = null; p.beatenUntil = 0 }
+  g.pendingShot = null
+  const x = sx(g)
+  x.pass = null
+  x.shotLaunched = false
+  x.ftOpen = false
+}
+
+function runPhase(g: Game, x: Scratch): void {
+  switch (g.phase) {
+    case 'jumpball':
+      if (g.t >= g.phaseUntil) tipOff(g, x)
+      break
+    case 'dead':
+      if (g.t < g.phaseUntil) break
+      if (g.afterDead === 'freethrow' && g.ft) beginFreeThrow(g)
+      else beginInbound(g)
+      break
+    case 'inbound': {
+      const ib = g.inbound!, p = pl(g, ib.inbounder)
+      if (g.t >= ib.readyAt && !x.pass && p.action.kind === 'none' && g.ball.mode === 'held') {
+        const mates = teammates(g, p)
+        startPass(g, p, mates.reduce((a, b) => (dist(b.pos, p.pos) < dist(a.pos, p.pos) ? b : a)), 'chest')
+      }
+      break
+    }
+    case 'freethrow':
+      if (g.ft && !x.ftOpen && g.t >= g.phaseUntil) {
+        const sh = pl(g, g.ft.shooter)
+        setHeld(g, sh)
+        startShot(g, sh, 'shoot', 'ft')
+      }
+      break
+    default:
+  }
+}
+
+function tipOff(g: Game, x: Scratch): void {
+  const cs = [g.players[4], g.players[9]]
+  const w = g.rng.weighted(cs.map(c => ({ w: c.info.r.vertical + c.info.heightIn }))) as TeamIdx
+  x.jumpWinner = w
+  g.possession = w
+  setHeld(g, g.players[w * 5])
+  g.phase = 'live'
+  emit(g, 'jumpball', `${cs[w].info.name} wins the tip`, cs[w])
+}
+
+function beginInbound(g: Game): void {
+  const ib = g.inbound!
+  const p = g.players.filter(q => q.team === ib.team).reduce((a, b) => (dist(b.pos, ib.spot) < dist(a.pos, ib.spot) ? b : a))
+  resetPlayers(g)
+  p.pos = { ...ib.spot }
+  p.vel = { x: 0, y: 0 }
+  p.target = { ...ib.spot }
+  p.urgency = 0
+  ib.inbounder = p.id
+  ib.readyAt = g.t + 0.8
+  g.phase = 'inbound'
+  g.afterDead = null
+  g.reboundSpot = null
+  g.shotClock = 24
+  setPossession(g, ib.team)
+  setHeld(g, p)
+}
+
+function beginFreeThrow(g: Game): void {
+  const ft = g.ft!, sh = pl(g, ft.shooter)
+  resetPlayers(g)
+  g.phase = 'freethrow'
+  g.afterDead = null
+  g.phaseUntil = g.t + 2.2
+  g.shotClock = 24
+  setPossession(g, sh.team)
+  setHeld(g, sh)
+  const lane: [number, number][] = [[7, 8.6], [7, -8.6], [10, 8.6], [10, -8.6], [13, 8.6], [13, -8.6]]
+  const spots = [...lane, [30, 10], [30, -10], [34, 0]].map(([u, v]) => fromUV(ft.side, u, v))
+  // defense takes the lane spots nearest the hoop first
+  const rest = g.players.filter(p => p !== sh).sort((a, b) => Number(a.team === sh.team) - Number(b.team === sh.team))
+  setTarget(sh, spot(ft.side, 'ftLine'), 1)
+  rest.forEach((p, i) => setTarget(p, spots[i], 1))
+  const rim = hoop(ft.side)
+  for (const p of g.players) p.faceTo = { x: rim.x, y: rim.y }
+}
+
+function ftResolve(g: Game, x: Scratch, made: boolean): void {
+  const ft = g.ft!, sh = pl(g, ft.shooter), b = g.box[sh.id]
+  x.ftOpen = false
+  g.pendingShot = null
+  ft.done++
+  b.fta++
+  if (made) { b.ftm++; b.pts++; g.score[sh.team]++ }
+  emit(g, 'ft', `${sh.info.name} ${made ? 'makes' : 'misses'} free throw ${ft.done} of ${ft.total}`, sh)
+  if (ft.done < ft.total) { g.phaseUntil = g.t + 1.0; return }
+  g.ft = null
+  if (made) {
+    g.inbound = { team: (1 - sh.team) as TeamIdx, spot: fromUV(ft.side, -1.5, 3), inbounder: '', readyAt: 0 }
+    x.clockInbound = false
+    enterDead(g, 1.0, 'inbound')
+  } else {
+    // last attempt missed: live rebound
+    g.phase = 'live'
+    for (const p of g.players) p.faceTo = null
+    if (g.ball.mode === 'flight') g.ball.kind = 'loose'
+    x.looseFromShot = true
+  }
+}
+
+// ───────────────────────── actions API ─────────────────────────
+
+export function setTarget(p: PlayerState, pos: Vec2, urgency: number): void {
+  p.target = { x: pos.x, y: pos.y }
+  p.urgency = urgency
+}
+
+const KEY_NAMES: KeyName[] = ['gather', 'jump', 'release', 'contact', 'land', 'handSwap', 'arrive']
+
+/** Action from TIMING[key], with absolute key times. */
+function begin(g: Game, p: PlayerState, kind: ActionKind, variant: string, key: string): Action {
+  const tm = TIMING[key]
+  const keys: Action['keys'] = {}
+  for (const k of KEY_NAMES) if (tm[k] !== undefined) keys[k] = g.t + tm[k]!
+  p.action = { kind, variant, hand: p.action.hand, start: g.t, end: g.t + tm.dur, keys, jumpHeight: (tm.jumpFrac ?? 0) * maxJump(p.info.r) }
+  return p.action
+}
+
+/** A dribbling holder settles into a held ball when a shot or pass begins. */
+function gatherBall(g: Game, p: PlayerState): void {
+  if (g.ball.mode === 'dribble' && g.ball.holder === p.id) g.ball = { mode: 'held', holder: p.id, hand: g.ball.hand, since: g.t }
+}
+
+export function startDribbleMove(g: Game, p: PlayerState, variant: MoveVariant): void {
+  const a = begin(g, p, 'dribbleMove', variant, variant === 'stepback' ? 'stepbackMove' : variant)
+  if (a.keys.handSwap !== undefined && g.ball.mode !== 'flight' && g.ball.mode !== 'dead' && g.ball.holder === p.id) a.hand = flip(g.ball.hand)
+}
+
+export function startScreen(g: Game, p: PlayerState, holdS: number): void {
+  p.action = { kind: 'screen', variant: '', hand: p.action.hand, start: g.t, end: g.t + holdS, keys: {}, jumpHeight: 0 }
+  setTarget(p, p.pos, 0)
+}
+export function startBoxOut(g: Game, p: PlayerState, holdS: number): void {
+  p.action = { kind: 'boxOut', variant: '', hand: p.action.hand, start: g.t, end: g.t + holdS, keys: {}, jumpHeight: 0 }
+  setTarget(p, p.pos, 0)
+}
+export const startContest = (g: Game, p: PlayerState): void => void begin(g, p, 'contest', '', 'contest')
+export const startCloseout = (g: Game, p: PlayerState): void => void begin(g, p, 'closeout', '', 'closeout')
+export const startRebound = (g: Game, p: PlayerState): void => void begin(g, p, 'rebound', '', 'rebound')
+
+/**
+ * Minimal shot (Task 5 adds block/foul rolls): action from TIMING, launch at keys.release (keys.contact for
+ * dunks) via solveShot. Free throws store a pendingShot too; their flight carries points = 1.
+ */
+export function startShot(g: Game, p: PlayerState, kind: 'shoot' | 'layup' | 'dunk', variant: string): void {
+  const x = sx(g), side = attackSide(p.team, g.quarter), isFt = variant === 'ft'
+  begin(g, p, kind, variant, variant)
+  gatherBall(g, p)
+  const make = g.rng.chance(isFt ? odds.ftMake(p.info.r.ft) : odds.shotMake(zone(p.pos, side)))
+  g.pendingShot = {
+    shooter: p.id, kind, variant, make, points: isFt ? 2 /* unused for ft */ : isThree(p.pos, side) ? 3 : 2,
+    blockedBy: null, fouledBy: null, contestDist: 0,
+  }
+  x.shotLaunched = false
+  if (isFt) x.ftOpen = true
+  if (kind === 'shoot') setTarget(p, p.pos, 0)
+  const rim = hoop(side)
+  p.faceTo = { x: rim.x, y: rim.y }
+}
+
+const PASS_SPEED: Record<PassVariant, number> = { chest: 38, overhead: 34, bounce: 30, lob: 24 }
+
+export function startPass(g: Game, from: PlayerState, to: PlayerState, variant: PassVariant, opts?: { alleyOop?: boolean }): void {
+  begin(g, from, 'pass', variant, variant)
+  gatherBall(g, from)
+  sx(g).pass = { from: from.id, to: to.id, variant, alleyOop: opts?.alleyOop ?? false, launched: false, bounced: false, rolled: new Set() }
+  from.faceTo = { x: to.pos.x, y: to.pos.y }
+}
+
+export function foul(g: Game, fouler: PlayerState, victim: PlayerState, shooting: boolean): void {
+  const x = sx(g)
+  g.box[fouler.id].pf++
+  g.teamFouls[fouler.team]++
+  emit(g, 'foul', `Foul on ${fouler.info.name}`, fouler)
+  const shots = shooting ? (g.pendingShot?.points ?? 2) : g.teamFouls[fouler.team] >= 5 ? 2 : 0
+  g.pendingShot = null
+  x.pass = null
+  g.ball = { mode: 'dead' }
+  setPossession(g, victim.team)
+  if (shots > 0) {
+    g.ft = { shooter: victim.id, total: shots, done: 0, side: attackSide(victim.team, g.quarter) }
+    enterDead(g, 1.0, 'freethrow')
+  } else {
+    g.inbound = { team: victim.team, spot: nearestEdge(victim.pos), inbounder: '', readyAt: 0 }
+    x.clockInbound = false
+    enterDead(g, 1.0, 'inbound')
+  }
+}
+
+/** Turnover by `p`; with a stealer the ball goes live to them, otherwise the other team inbounds. */
+export function turnover(g: Game, p: PlayerState, kind: string, stealer?: PlayerState): void {
+  const x = sx(g), other = (1 - p.team) as TeamIdx
+  g.box[p.id].tov++
+  g.pendingShot = null
+  x.pass = null
+  if (stealer) {
+    g.box[stealer.id].stl++
+    emit(g, 'steal', `${stealer.info.name} steals the ball from ${p.info.name}`, stealer)
+    setPossession(g, other)
+    setHeld(g, stealer)
+    g.shotClock = 24
+    g.transitionUntil = g.t + 4
+    g.reboundSpot = null
+    if (g.phase === 'inbound') { g.phase = 'live'; g.inbound = null }
+    return
+  }
+  emit(g, kind === 'shotclock' ? 'violation' : 'turnover', kind === 'shotclock' ? `Shot clock violation on ${p.info.name}` : `Turnover (${kind}) by ${p.info.name}`, p)
+  const at = nearestEdge(kind === 'out' ? g.ballPos : p.pos)
+  g.ball = { mode: 'dead' }
+  g.inbound = { team: other, spot: at, inbounder: '', readyAt: 0 }
+  x.clockInbound = false
+  enterDead(g, 0.6, 'inbound')
+}
+
+function updateActions(g: Game): void {
+  for (const p of g.players) {
+    const a = p.action
+    if (a.kind === 'none') continue
+    if (a.kind === 'dribbleMove' && a.keys.handSwap !== undefined && g.t >= a.keys.handSwap
+      && (g.ball.mode === 'held' || g.ball.mode === 'dribble') && g.ball.holder === p.id) g.ball.hand = a.hand
+    if (g.t >= a.end) p.action = noAction(g.ball.mode === 'held' || g.ball.mode === 'dribble' ? (g.ball.holder === p.id ? g.ball.hand : a.hand) : a.hand)
+  }
+}
+
+// ───────────────────────── ball ─────────────────────────
+
+function updateBall(g: Game, x: Scratch): void {
+  if (x.pass && !x.pass.launched) {
+    const from = pl(g, x.pass.from)
+    if (from.action.kind !== 'pass') x.pass = null
+    else if (g.t >= (from.action.keys.release ?? g.t)) launchPass(g, x, from)
+  }
+  if (g.pendingShot && !x.shotLaunched) {
+    const sh = pl(g, g.pendingShot.shooter), key = g.pendingShot.kind === 'dunk' ? 'contact' : 'release'
+    if (g.t >= (sh.action.keys[key] ?? g.t)) launchShot(g, x, sh)
+  }
+  const b = g.ball
+  if (b.mode === 'held' || b.mode === 'dribble') updateHeld(g)
+  else if (b.mode === 'flight') updateFlight(g, x)
+}
+
+function updateHeld(g: Game): void {
+  let b = g.ball
+  if (b.mode !== 'held' && b.mode !== 'dribble') return
+  const h = pl(g, b.holder), hh = heightFt(h.info), speed = Math.hypot(h.vel.x, h.vel.y)
+  const fwd = fromAngle(h.facing), side = b.hand === 'R' ? 1 : -1
+  g.ballPos.x = h.pos.x + fwd.y * side + fwd.x * 0.6
+  g.ballPos.y = h.pos.y - fwd.x * side + fwd.y * 0.6
+  if (b.mode === 'held' && speed > 1.5 && h.action.kind === 'none') {
+    b = g.ball = { mode: 'dribble', holder: h.id, hand: b.hand, phase: 0, period: 0.56 }
+  }
+  if (b.mode === 'dribble') {
+    b.period = 0.56 - 0.12 * Math.min(1, speed / 20)
+    b.phase = (b.phase + DT / b.period) % 1
+    const tri = b.phase < 0.5 ? b.phase * 2 : (1 - b.phase) * 2
+    g.ballPos.z = lerp(hh * 0.42, BALL_R, tri)
+    return
+  }
+  // held: rises toward the release point while a shot winds up
+  const a = h.action, rel = a.keys.release ?? a.keys.contact
+  if ((a.kind === 'shoot' || a.kind === 'layup' || a.kind === 'dunk') && rel !== undefined) {
+    const s = clamp((g.t - a.start) / (rel - a.start), 0, 1)
+    g.ballPos.z = lerp(hh * 0.55, reachFt(h.info) * 0.9, s) + h.z
+  } else g.ballPos.z = hh * 0.55
+}
+
+/** Velocity that reaches `to` after exactly T seconds under gravity. */
+const timedVel = (from: Vec3, to: Vec3, T: number): Vec3 => ({
+  x: (to.x - from.x) / T, y: (to.y - from.y) / T, z: (to.z - from.z) / T + 0.5 * G * T,
+})
+
+/** Where/when a pass of `variant` reaches a receiver moving at constant velocity. */
+function leadTarget(from: Vec3, to: PlayerState, variant: PassVariant): { target: Vec3; T: number } {
+  const z = heightFt(to.info) * 0.7
+  let T = 0.5, target: Vec3 = { x: to.pos.x, y: to.pos.y, z }
+  for (let i = 0; i < 4; i++) {
+    target = { x: to.pos.x + to.vel.x * T, y: to.pos.y + to.vel.y * T, z }
+    const d = Math.hypot(target.x - from.x, target.y - from.y, target.z - from.z)
+    T = Math.max(0.15, d / PASS_SPEED[variant])
+    if (variant === 'lob') {
+      const apex = Math.max(from.z, z) + 6
+      T = Math.max(T, Math.sqrt(2 * G * (apex - from.z)) / G + Math.sqrt(2 * (apex - z) / G))
+    }
+  }
+  return { target, T }
+}
+
+function launchPass(g: Game, x: Scratch, from: PlayerState): void {
+  const ps = x.pass!, to = pl(g, ps.to), pos = { ...g.ballPos }
+  const { target, T } = leadTarget(pos, to, ps.variant)
+  const arriveAt = g.t + T
+  let vel: Vec3
+  if (ps.variant === 'bounce') {
+    const f = { x: lerp(pos.x, target.x, 0.6), y: lerp(pos.y, target.y, 0.6), z: BALL_R }
+    vel = timedVel(pos, f, 0.6 * T)
+  } else vel = timedVel(pos, target, T)
+  ps.launched = true
+  x.flight = { scored: false }
+  g.ball = { mode: 'flight', kind: 'pass', vel, from: from.id, to: to.id, touchedRim: false, points: 0, arriveAt, side: attackSide(from.team, g.quarter) }
+  g.lastPass = { from: from.id, to: to.id, t: g.t }
+  g.lastTouch = from.team
+  x.lastToucher = from.id
+  emit(g, 'pass', `${from.info.name} passes to ${to.info.name}`, from)
+  setTarget(to, target, 1)
+  if (to.action.kind === 'none') {
+    const tm = TIMING.catch, start = Math.max(g.t, arriveAt - tm.arrive!)
+    to.action = { kind: 'catch', variant: '', hand: to.action.hand, start, end: start + tm.dur, keys: { arrive: arriveAt }, jumpHeight: 0 }
+  }
+}
+
+function launchShot(g: Game, x: Scratch, sh: PlayerState): void {
+  const ps = g.pendingShot!, isFt = ps.variant === 'ft', side = attackSide(sh.team, g.quarter)
+  const from = { ...g.ballPos }
+  const angleDeg = ps.kind === 'shoot' ? (isFt ? 52 : 50) : 66
+  const { vel, sim } = solveShot(from, side, ps.make, g.rng, { angleDeg, glass: ps.kind === 'layup' })
+  const points = isFt ? 1 : ps.points
+  x.shotLaunched = true
+  x.flight = { scored: false }
+  x.willScore = sim.scored
+  x.looseFromShot = false
+  g.ball = { mode: 'flight', kind: 'shot', vel, from: sh.id, to: null, touchedRim: false, points, arriveAt: g.t + (sim.events[0]?.t ?? 1), side }
+  g.reboundSpot = sim.firstFloor ? { x: sim.firstFloor.x, y: sim.firstFloor.y } : null
+  g.lastTouch = sh.team
+  x.lastToucher = sh.id
+  if (!isFt) {
+    g.box[sh.id].fga++
+    if (points === 3) g.box[sh.id].tpa++
+  }
+  emit(g, 'shot', `${sh.info.name} ${isFt ? 'shoots a free throw' : points === 3 ? 'shoots a three' : 'shoots'}`, sh, side)
+}
+
+/** A shot first touches rim/board/floor: it is now a loose ball (or, for free throws, resolved at the floor). */
+function shotResolved(g: Game, x: Scratch, b: Extract<Game['ball'], { mode: 'flight' }>): void {
+  b.kind = 'loose'
+  g.pendingShot = null
+  x.looseFromShot = true
+  if (!x.willScore) emit(g, 'miss', `${pl(g, b.from!).info.name} misses`, pl(g, b.from!), b.side)
+}
+
+function onMake(g: Game, x: Scratch, b: Extract<Game['ball'], { mode: 'flight' }>, side: Side): void {
+  const sh = pl(g, b.from!)
+  if (g.phase === 'freethrow') { if (x.ftOpen) ftResolve(g, x, true); return }
+  const bx = g.box[sh.id], pts = b.points
+  g.score[sh.team] += pts
+  bx.pts += pts; bx.fgm++
+  if (pts === 3) bx.tpm++
+  g.pendingShot = null
+  emit(g, 'make', `${sh.info.name} makes a ${pts}-pointer`, sh, side)
+  const lp = g.lastPass
+  if (lp && lp.to === sh.id && g.t - lp.t < 3) {
+    g.box[lp.from].ast++
+    emit(g, 'assist', `Assist: ${pl(g, lp.from).info.name}`, pl(g, lp.from))
+  }
+  g.inbound = { team: (1 - sh.team) as TeamIdx, spot: fromUV(side, -1.5, 3), inbounder: '', readyAt: 0 }
+  x.clockInbound = !(g.quarter >= 4 && g.clock <= 120)
+  enterDead(g, 1.0, 'inbound')
+}
+
+function updateFlight(g: Game, x: Scratch): void {
+  const b0 = g.ball
+  if (b0.mode !== 'flight') return
+  const evs = stepBall(g.ballPos, b0.vel, DT, x.flight)
+  if (g.phase !== 'live' && g.phase !== 'inbound' && g.phase !== 'freethrow') return // dead: physics only
+
+  for (const ev of evs) {
+    const b = g.ball
+    if (b.mode !== 'flight' || (g.phase !== 'live' && g.phase !== 'inbound' && g.phase !== 'freethrow')) break
+    const ft = g.phase === 'freethrow'
+    if (ev.type === 'make') { if (b.kind !== 'pass') onMake(g, x, b, ev.side!) }
+    else if (ev.type === 'rim' || ev.type === 'board') {
+      b.touchedRim = true
+      if (b.kind === 'shot' && !ft) shotResolved(g, x, b)
+    } else if (ev.type === 'floor') {
+      if (b.kind === 'shot') { if (ft) { if (x.ftOpen && !x.flight.scored) ftResolve(g, x, false) } else shotResolved(g, x, b) }
+      else if (b.kind === 'pass' && x.pass?.variant === 'bounce' && !x.pass.bounced) rebounce(g, x, b)
+    } else if (ev.type === 'out' && b.kind !== 'pass' && !ft) turnover(g, pl(g, x.lastToucher), 'out')
+  }
+
+  const b = g.ball
+  if (b.mode !== 'flight' || (g.phase !== 'live' && g.phase !== 'inbound')) return
+  if (b.kind === 'pass') passChecks(g, x, b)
+  else if (b.kind === 'loose') tryGrab(g, x, b)
+}
+
+/** Bounce pass: re-solve from the floor contact so it still arrives at `arriveAt`. */
+function rebounce(g: Game, x: Scratch, b: Extract<Game['ball'], { mode: 'flight' }>): void {
+  x.pass!.bounced = true
+  const to = pl(g, b.to!)
+  b.arriveAt = Math.max(b.arriveAt, g.t + 0.12)
+  const T = b.arriveAt - g.t
+  const target = { x: to.pos.x + to.vel.x * T, y: to.pos.y + to.vel.y * T, z: heightFt(to.info) * 0.7 }
+  b.vel = timedVel(g.ballPos, target, T)
+  setTarget(to, target, 1)
+}
+
+function passChecks(g: Game, x: Scratch, b: Extract<Game['ball'], { mode: 'flight' }>): void {
+  const ps = x.pass
+  if (!ps) return
+  const passer = pl(g, b.from!), to = pl(g, b.to!), bp = g.ballPos
+  for (const o of opponents(g, passer)) {
+    if (ps.rolled.has(o.id) || Math.hypot(o.pos.x - bp.x, o.pos.y - bp.y) > o.info.wingspanIn / 24 * 0.9 + 0.5 || bp.z > reachFt(o.info)) continue
+    ps.rolled.add(o.id)
+    if (g.rng.chance(odds.interceptChance())) { turnover(g, passer, 'steal', o); return }
+  }
+  if (dist3(bp, { x: to.pos.x, y: to.pos.y, z: heightFt(to.info) * 0.7 }) <= 1.5) {
+    setHeld(g, to)
+    x.pass = null
+    emit(g, 'catch', `${to.info.name} catches the pass`, to)
+    if (g.phase === 'inbound') { g.phase = 'live'; g.inbound = null }
+  } else if (g.t > b.arriveAt + 0.35) {
+    b.kind = 'loose'
+    x.pass = null
+    x.looseFromShot = false
+  }
+}
+
+function tryGrab(g: Game, x: Scratch, b: Extract<Game['ball'], { mode: 'flight' }>): void {
+  const bp = g.ballPos
+  if (x.willScore && !x.flight.scored && bp.z > RIM_H - 1) return // about to drop through: no goaltending
+  const cands = g.players.map(p => ({ p, d: Math.hypot(p.pos.x - bp.x, p.pos.y - bp.y) })).filter(({ p, d }) =>
+    d <= p.info.wingspanIn / 24 * 0.9 + 0.5
+    && bp.z <= reachFt(p.info) + (p.action.kind === 'rebound' ? p.action.jumpHeight : 0)
+    && (b.vel.z < 0 || bp.z < 8))
+  if (!cands.length) return
+  const { p } = cands[g.rng.weighted(cands.map(c => ({ w: c.p.info.r.rebound ** 2 / (0.5 + c.d) })))]
+  setHeld(g, p)
+  g.reboundSpot = null
+  if (g.phase === 'inbound') { g.phase = 'live'; g.inbound = null }
+  if (x.looseFromShot) {
+    const oreb = p.team === g.possession
+    g.box[p.id][oreb ? 'oreb' : 'dreb']++
+    emit(g, 'rebound', `${p.info.name} ${oreb ? 'offensive' : 'defensive'} rebound`, p)
+    if (!oreb) { setPossession(g, p.team); g.transitionUntil = g.t + 4 }
+    g.shotClock = oreb ? 14 : 24
+  } else if (p.team !== g.possession) {
+    setPossession(g, p.team)
+    g.transitionUntil = g.t + 4
+    g.shotClock = 24
+  }
+}
