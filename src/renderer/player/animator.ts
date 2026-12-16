@@ -1,6 +1,6 @@
 import * as THREE from 'three'
 import type { Action, Hand } from '../../engine/types'
-import type { BoneName, Rig } from './rig'
+import { soleHeight, type BoneName, type Rig } from './rig'
 import { HANDED, type LibraryEntry } from './clips'
 import { DRIBBLE, dribbleBallPos, floorSpot, type DribbleCtx } from './dribble'
 import { solveTwoBone } from './ik'
@@ -65,7 +65,13 @@ interface Shot { key: string; name: string; layered: Layered; full: boolean; t: 
 const _v = new THREE.Vector3(), _w = new THREE.Vector3(), _q = new THREE.Quaternion(), _e = new THREE.Euler()
 const _off = new THREE.Vector3(), _target = new THREE.Vector3(), _pole = new THREE.Vector3()
 const _handPos = new THREE.Vector3(), _upPos = new THREE.Vector3(), _sock = new THREE.Vector3()
-const POST_BONES: BoneName[] = ['Neck', 'Head', 'UpperArmL', 'ForeArmL', 'UpperArmR', 'ForeArmR']
+const _footTarget = new THREE.Vector3(), _kneePole = new THREE.Vector3(), _footPos = new THREE.Vector3(), _kneePos = new THREE.Vector3()
+/** Bones any post-pass (look-at, ball IK, ground contact) may edit; restored before each mixer run. */
+const POST_BONES: BoneName[] = ['Neck', 'Head', 'UpperArmL', 'ForeArmL', 'UpperArmR', 'ForeArmR', 'UpLegL', 'LegL', 'UpLegR', 'LegR']
+/** Ignore shoe-floor overlap below this (ft): gait micro-penetration is not worth re-posing for. */
+const GROUND_EPS = 0.03
+/** Cap the per-foot lift (ft) so ground contact can never fight an authored pose. */
+const GROUND_MAX = 0.35
 
 /** One per on-court player: blends locomotion/upper/one-shot layers on one mixer, then runs look-at and hand IK. */
 export class Animator {
@@ -237,6 +243,7 @@ export class Animator {
     this.mix()
     this.rig.root.updateMatrixWorld(true)
     this.lookAt(input.lookAt, dt)
+    this.groundContact()
 
     // Dribble IK/ball follow the mode weights (not input.dribble) so they fade with the pose.
     const move = input.action.kind === 'dribbleMove' ? input.action.variant : undefined
@@ -272,6 +279,24 @@ export class Animator {
     POST_BONES.forEach((b, i) => this.postBase[i].copy(this.rig.bones[b].quaternion))
   }
 
+  /**
+   * Ground contact: lift each foot that is through the floor with two-bone IK on that leg, so a
+   * landing or heel strike bends the knee instead of sinking the shoe (and never bobs the whole body).
+   */
+  private groundContact(): void {
+    for (const s of ['L', 'R'] as const) {
+      const up = this.rig.bones[`UpLeg${s}`], mid = this.rig.bones[`Leg${s}`], end = this.rig.bones[`Foot${s}`]
+      // The shoe AABB depends on the foot's orientation, which the solve changes - so re-measure and repeat.
+      for (let pass = 0; pass < 3; pass++) {
+        const pen = -soleHeight(this.rig, s)
+        if (pen <= GROUND_EPS) break
+        _footTarget.copy(end.getWorldPosition(_footPos)); _footTarget.y += Math.min(pen, GROUND_MAX)
+        _kneePole.copy(mid.getWorldPosition(_kneePos))
+        solveTwoBone(up, mid, end, _footTarget, _kneePole, 1)
+      }
+    }
+  }
+
   private updateShots(input: AnimInput): void {    const { dt, now, action } = input
     const name = clipName(action)
     const layered = name ? this.acts.get(name) : undefined
@@ -295,10 +320,15 @@ export class Animator {
         const next = Object.entries(action.keys)
           .filter(([kn, kt]) => kt !== undefined && mk[kn] !== undefined && mk[kn] > sh.t + 1e-6)
           .sort((p, q) => mk[p[0]] - mk[q[0]])[0]
-        ts = next
-          ? (mk[next[0]] - sh.t) / Math.max(0.03, (next[1] as number) - now)
-          : (dur - sh.t) / Math.max(0.05, action.end - now)
-        ts = clamp(ts, 0.5, 2)
+        const remaining = action.end - now
+        // Once the action is over, play the rest at natural speed: racing the 2x clamp still misses the
+        // marker and only cuts the pose faster while the exit fade runs.
+        if (remaining > 0) {
+          ts = next
+            ? (mk[next[0]] - sh.t) / Math.max(0.03, (next[1] as number) - now)
+            : (dur - sh.t) / Math.max(0.05, remaining)
+          ts = clamp(ts, 0.5, 2)
+        }
       }
       sh.t = Math.min(dur - 1e-4, sh.t + dt * ts) // exactly dur would wrap to frame 0 (LoopRepeat)
     }

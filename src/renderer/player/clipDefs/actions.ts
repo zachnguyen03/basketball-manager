@@ -49,8 +49,7 @@ function jumper(name: string, T: Timing, o: { dip: [number, number]; gather?: Po
   const { jump: j, release: r, land: l, dur } = T as Required<Timing>
   return one(name, T, [
     [0, P(CROUCH(...o.dip), o.gather ?? GATHER, torso(o.lean0))],
-    [j / 2, P(CROUCH(o.dip[0] + 5, o.dip[1] + 8), arms([80, 8, 92], [70, 30, 90]), torso(o.lean0))],
-    [j, P(EXT, SETPT, torso(o.lean0 / 3))],
+    [Math.min(j / 2, j - 1e-3), P(CROUCH(o.dip[0] + 5, o.dip[1] + 8), arms([80, 8, 92], [70, 30, 90]), torso(o.lean0))],    [j, P(EXT, SETPT, torso(o.lean0 / 3))],
     [r, P(o.air ?? AIR, REL, torso(o.leanAir))],
     [(r + l) / 2, P(o.air ?? AIR, arms([150, 4, 6, 60], [90, 45, 50]), torso(o.leanAir))],
     [l - 0.05, P(TOUCH, arms([148, 4, 6, 60], [80, 40, 60]), torso(o.leanAir / 2))],

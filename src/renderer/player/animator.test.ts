@@ -3,8 +3,8 @@ import * as THREE from 'three'
 import type { Action } from '../../engine/types'
 import { SAMPLE_TEAMS } from '../../data/sampleTeams'
 import { Animator, type AnimInput } from './animator'
-import { buildLibrary } from './clips'
-import { buildRig } from './rig'
+import { bake, buildLibrary, split, type ClipDef } from './clips'
+import { buildRig, lowestSole } from './rig'
 
 const NONE: Action = { kind: 'none', variant: '', hand: 'R', start: 0, end: 0, keys: {}, jumpHeight: 0 }
 function setup() {
@@ -107,5 +107,29 @@ describe('Animator', () => {
     expect(clipT(0.36, 0.36)).toBeCloseTo(0.576, 1) // early release: sped to 1.6x
     expect(clipT(0.2, 0.2)).toBeCloseTo(0.4, 1) // wanted 3.2x, clamped to 2x
     expect(clipT(1.4, 1.0)).toBeCloseTo(0.5, 1) // wanted .46x, clamped to .5x
+  })
+
+  it('plays a one-shot at natural speed once its action has ended, instead of racing the next marker', () => {
+    const { an } = setup()
+    // Release marker sits at .576 s but the action is already over at .3 s: the old code raced at the 2x clamp.
+    const act: Action = { ...NONE, kind: 'shoot', variant: 'pullup', start: 0, end: 0.3, keys: { release: 0.5 }, jumpHeight: 1 }
+    const shotT = () => (an as unknown as { shots: { t: number }[] }).shots[0].t
+    an.update(inp({ action: act, now: 0.3, dt: 0 }))
+    const t0 = shotT()
+    an.update(inp({ action: act, now: 0.32, dt: 0.02 }))
+    expect(shotT() - t0).toBeCloseTo(0.02, 5)
+  })
+
+  it('bends the knee instead of letting a foot sink through the floor', () => {
+    const rig = buildRig(SAMPLE_TEAMS[0].players[0], { primary: '#00f', secondary: '#ff0' })
+    const lib = new Map(buildLibrary(rig.H)) // copy: the cached library must not be mutated
+    // Deliberately penetrating pose: hips 4% of H below what straight legs allow (~0.27 ft here).
+    const def: ClipDef = { name: 'contest', duration: 1, loop: false, keys: [[0, { hipsY: -0.04 }], [1, { hipsY: -0.04 }]] }
+    const full = bake(def, rig.H)
+    lib.set('contest', { def, full, ...split(full) })
+    const an = new Animator(rig, lib)
+    const act: Action = { ...NONE, kind: 'contest', variant: '', start: 0, end: 5 }
+    for (let i = 0; i < 20; i++) an.update(inp({ action: act, dt: 0.1, now: i * 0.1 }))
+    expect(lowestSole(rig)).toBeGreaterThan(-0.05)
   })
 })

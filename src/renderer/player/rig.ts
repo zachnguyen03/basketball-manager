@@ -16,11 +16,30 @@ export interface Rig {
   root: THREE.Group
   bones: Record<BoneName, THREE.Bone>
   sockets: { L: THREE.Object3D; R: THREE.Object3D }
+  /** Shoe meshes by side - rigid children of the foot/toe bones, used for ground-contact checks. */
+  shoes: { L: THREE.Mesh[]; R: THREE.Mesh[] }
   H: number
   dispose(): void
 }
 
 const SKIN = ['#f1c9a5', '#d9a37e', '#b57a52', '#8d5524', '#5c3a21']
+
+const _shoeBox = new THREE.Box3()
+
+/**
+ * Lowest shoe height above the floor for one side (ft); negative = the shoe is through the floor.
+ * Uses the shoe meshes' world AABBs so pitched feet (heel strike, pointed toe) measure correctly.
+ */
+export function soleHeight(rig: Rig, side: 'L' | 'R'): number {
+  let low = Infinity
+  for (const s of rig.shoes[side]) {
+    _shoeBox.setFromObject(s)
+    low = Math.min(low, _shoeBox.min.y)
+  }
+  return low
+}
+
+export const lowestSole = (rig: Rig): number => Math.min(soleHeight(rig, 'L'), soleHeight(rig, 'R'))
 
 function numberTexture(n: number, fill: string): THREE.CanvasTexture | null {
   if (typeof document === 'undefined') return null // node/test: no canvas
@@ -95,6 +114,7 @@ export function buildRig(info: PlayerInfo, colors: { primary: string; secondary:
   }
 
   const sockets = {} as Rig['sockets']
+  const shoes: Rig['shoes'] = { L: [], R: [] }
   for (const [s, sx] of [['L', 1], ['R', -1]] as const) {
     const shoulder = bone(`Shoulder${s}`, chest, sx * 0.025 * H, 0.115 * H, 0)
     const up = bone(`UpperArm${s}`, shoulder, sx * 0.085 * H, 0, 0)
@@ -119,13 +139,15 @@ export function buildRig(info: PlayerInfo, colors: { primary: string; secondary:
     capsule(shin, 0.232 * H, 0.03 * H * g, skin)
     // Shoes reach the floor at rest: Foot sits .033H up, Toe .008H. The heel box runs on to the toe joint (z .105H) so the toe cap overlaps it instead of floating in front.
     const footY = (0.53 - 0.03 - 0.235 - 0.232) * H, toeY = footY - 0.025 * H
-    mesh(new RoundedBoxGeometry(0.055 * H, footY + 0.025 * H, 0.15 * H, 2, 0.01 * H), shoe, foot, 0, (0.025 * H - footY) / 2, 0.03 * H)
-    mesh(new RoundedBoxGeometry(0.055 * H, toeY + 0.02 * H, 0.055 * H, 2, 0.01 * H), shoe, toe, 0, (0.02 * H - toeY) / 2, 0.0075 * H)
+    shoes[s].push(
+      mesh(new RoundedBoxGeometry(0.055 * H, footY + 0.025 * H, 0.15 * H, 2, 0.01 * H), shoe, foot, 0, (0.025 * H - footY) / 2, 0.03 * H),
+      mesh(new RoundedBoxGeometry(0.055 * H, toeY + 0.02 * H, 0.055 * H, 2, 0.01 * H), shoe, toe, 0, (0.02 * H - toeY) / 2, 0.0075 * H),
+    )
   }
 
   const dispose = () => {
     geos.forEach((x) => x.dispose())
     mats.forEach((m) => { (m as THREE.MeshBasicMaterial).map?.dispose(); m.dispose() })
   }
-  return { root, bones, sockets, H, dispose }
+  return { root, bones, sockets, shoes, H, dispose }
 }
