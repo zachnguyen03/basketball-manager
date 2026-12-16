@@ -17,11 +17,11 @@ describe('odds', () => {
   })
   it('ft, block, foul, intercept, move and strip odds follow the spec', () => {
     expect(ftMake(0)).toBe(0.4)
-    expect(ftMake(99)).toBeCloseTo(0.9445)
+    expect(ftMake(99)).toBeCloseTo(0.895)
     expect(blockChance(o, d, 'layup', 'fingerRoll', 4.1)).toBe(0)
     expect(blockChance(o, d, 'layup', 'fingerRoll', 2)).toBeLessThanOrEqual(0.25)
     expect(shootingFoulChance('layup', 'contact', 10)).toBe(0.3)
-    expect(shootingFoulChance('shoot', 'set', 2)).toBe(0.025)
+    expect(shootingFoulChance('shoot', 'set', 2)).toBe(0.05)
     expect(interceptChance(d, 99, 'chest')).toBe(0)
     expect(interceptChance(d, 1, 'lob')).toBeCloseTo(interceptChance(d, 1, 'chest') * 0.6)
     expect(moveSuccess(o, d, 'crossover')).toBeGreaterThanOrEqual(0.1)

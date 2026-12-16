@@ -443,6 +443,14 @@ export function turnover(g: Game, p: PlayerState, kind: string, stealer?: Player
   queueInbound(g, x, other, at, 1.0)
 }
 
+/** Where the ball in flight will next touch the floor (shots: the solved rebound spot); the ball itself when not in flight. */
+export function looseSpot(g: Game): Vec2 {
+  const b = g.ball, at = (v: Vec2): Vec2 => ({ x: v.x, y: v.y })
+  if (b.mode !== 'flight') return at(g.ballPos)
+  if (b.kind === 'shot' && g.reboundSpot) return at(g.reboundSpot)
+  return at(simulateFlight(g.ballPos, b.vel, 1.5).firstFloor ?? g.ballPos)
+}
+
 /** On-ball defender of `h`: the opponent guarding them, else the closest opponent. */
 export function onBall(g: Game, h: PlayerState): PlayerState {
   const opp = opponents(g, h)
@@ -470,7 +478,7 @@ function resolveMove(g: Game, x: Scratch, h: PlayerState): void {
   const d = onBall(g, h)
   if (g.rng.chance(odds.moveSuccess(h, d, h.action.variant))) {
     d.beatenUntil = g.t + 0.6
-    begin(g, d, 'stumble', '', 'stumble')
+    if (d.action.kind === 'none' || d.action.kind === 'closeout') begin(g, d, 'stumble', '', 'stumble')
     x.burst = { id: h.id, until: g.t + 0.6 }
   } else if (g.rng.chance(odds.stripChance(d, h))) turnover(g, h, 'steal', d)
 }
@@ -481,9 +489,9 @@ function updateActions(g: Game): void {
     const a = p.action
     if (a.kind === 'none') continue
     if (a.kind === 'dribbleMove') {
-      if (a.variant === 'stepback') { // 3 ft away from the hoop over the move
+      if (a.variant === 'stepback' && 6 * (g.t - a.start) <= 3) { // 6 ft/s away from the hoop, 3 ft in total
         const away = norm({ x: p.pos.x - attackHoop(g, p.team).x, y: p.pos.y - attackHoop(g, p.team).y })
-        p.pos = { x: p.pos.x + away.x * 6 * DT, y: p.pos.y + away.y * 6 * DT }
+        p.pos = { x: clamp(p.pos.x + away.x * 6 * DT, -47.5, 47.5), y: clamp(p.pos.y + away.y * 6 * DT, -25.5, 25.5) }
       }
       const holding = (g.ball.mode === 'held' || g.ball.mode === 'dribble') && g.ball.holder === p.id
       if (holding && !x.moveRolled.has(a) && g.t >= (a.keys.handSwap ?? a.end)) { x.moveRolled.add(a); resolveMove(g, x, p) }
@@ -547,7 +555,7 @@ function leadTarget(from: Vec3, to: PlayerState, variant: PassVariant): { target
   const z = heightFt(to.info) * 0.7
   let T = 0.5, target: Vec3 = { x: to.pos.x, y: to.pos.y, z }
   for (let i = 0; i < 4; i++) {
-    target = { x: to.pos.x + to.vel.x * T, y: to.pos.y + to.vel.y * T, z }
+    target = { x: clamp(to.pos.x + to.vel.x * T, -47, 47), y: clamp(to.pos.y + to.vel.y * T, -25, 25), z } // receivers stop at the lines
     const d = Math.hypot(target.x - from.x, target.y - from.y, target.z - from.z)
     T = Math.max(0.15, d / PASS_SPEED[variant])
     if (variant === 'lob') {
@@ -671,7 +679,7 @@ function onMake(g: Game, x: Scratch, b: Extract<Game['ball'], { mode: 'flight' }
   if (pts === 3) bx.tpm++
   g.pendingShot = null
   const lp = g.lastPass
-  const ast = lp && lp.to === sh.id && g.t - lp.t < 3 ? pl(g, lp.from) : null
+  const ast = lp && lp.to === sh.id && g.t - lp.t < 4.3 ? pl(g, lp.from) : null
   if (ast) g.box[ast.id].ast++
   emit(g, 'make', `${sh.info.name} makes ${x.shotDesc}${ast ? ` (${ast.info.name} assists)` : ''}`, sh, side)
   if (x.foulShots) startShootingFts(g, x, sh, 1) // and-1
@@ -714,7 +722,7 @@ function rebounce(g: Game, x: Scratch, b: Extract<Game['ball'], { mode: 'flight'
   const to = pl(g, b.to!)
   b.arriveAt = Math.max(b.arriveAt, g.t + 0.12)
   const T = b.arriveAt - g.t
-  const target = { x: to.pos.x + to.vel.x * T, y: to.pos.y + to.vel.y * T, z: heightFt(to.info) * 0.7 }
+  const target = { x: clamp(to.pos.x + to.vel.x * T, -47, 47), y: clamp(to.pos.y + to.vel.y * T, -25, 25), z: heightFt(to.info) * 0.7 }
   b.vel = timedVel(g.ballPos, target, T)
   setTarget(to, target, 1)
 }
@@ -728,7 +736,7 @@ function passChecks(g: Game, x: Scratch, b: Extract<Game['ball'], { mode: 'fligh
     ps.rolled.add(o.id)
     if (g.rng.chance(odds.interceptChance(o, Math.hypot(o.pos.x - bp.x, o.pos.y - bp.y), ps.variant))) { turnover(g, passer, 'steal', o); return }
   }
-  if (dist3(bp, { x: to.pos.x, y: to.pos.y, z: heightFt(to.info) * 0.7 }) <= 1.5) {
+  if (dist3(bp, { x: to.pos.x, y: to.pos.y, z: heightFt(to.info) * 0.7 }) <= 2.5) {
     setHeld(g, to)
     x.pass = null
     emit(g, 'catch', `${to.info.name} catches the pass`, to)
@@ -749,7 +757,7 @@ function tryGrab(g: Game, x: Scratch, b: Extract<Game['ball'], { mode: 'flight' 
     && bp.z <= reachFt(p.info) + (p.action.kind === 'rebound' ? p.action.jumpHeight : 0)
     && (b.vel.z < 0 || bp.z < 8))
   if (!cands.length) return
-  const { p } = cands[g.rng.weighted(cands.map(c => ({ w: c.p.info.r.rebound ** 2 / (0.5 + c.d) })))]
+  const { p } = cands[g.rng.weighted(cands.map(c => ({ w: c.p.info.r.rebound ** 2 / (0.5 + c.d) * (c.p.action.kind === 'boxOut' ? 1.4 : 1) })))]
   setHeld(g, p)
   g.reboundSpot = null
   if (g.phase === 'inbound') { g.phase = 'live'; g.inbound = null }

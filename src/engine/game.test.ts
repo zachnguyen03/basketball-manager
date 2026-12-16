@@ -166,11 +166,14 @@ describe('edge cases', () => {
   it('a pass thrown out of bounds gives exactly one turnover', () => {
     const g = live(5)
     const h = g.players[g.possession * 5], r = g.players[g.possession * 5 + 1]
-    h.pos = { x: 0, y: 20 }; r.pos = { x: 0, y: 25.4 }; r.vel = { x: 0, y: 15 }
+    h.pos = { x: 0, y: 20 }; r.pos = { x: 0, y: 24 }
     g.ball = { mode: 'held', holder: h.id, hand: 'R', since: g.t }
     startPass(g, h, r, 'lob')
     const outs: string[] = []
-    for (let i = 0; i < 300; i++) for (const e of step(g)) if (e.type === 'turnover' || e.type === 'steal') outs.push(e.type + e.text)
+    for (let i = 0; i < 300; i++) {
+      if (i === 25 && (g.ball.mode as string) === 'flight') (g.ball as unknown as { vel: { y: number } }).vel.y += 25 // a wild lob (lead targets are clamped in bounds, so force the overthrow)
+      for (const e of step(g)) if (e.type === 'turnover' || e.type === 'steal') outs.push(e.type + e.text)
+    }
     expect(outs.length).toBe(1)
     expect(outs[0]).toContain('out of bounds')
   })
