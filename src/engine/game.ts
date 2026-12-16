@@ -596,8 +596,8 @@ export function leadTarget(from: Vec3, to: PlayerState, variant: PassVariant): {
 export function passPath(from: Vec3, to: PlayerState, variant: PassVariant): (Vec3 & { t: number })[] {
   const { target, T } = leadTarget(from, to, variant), pts: (Vec3 & { t: number })[] = []
   const leg = (a: Vec3, b: Vec3, t0: number, T1: number): void => {
-    const v = timedVel(a, b, T1)
-    for (let i = 1; i <= 12; i++) { const t = T1 * i / 12; pts.push({ x: a.x + v.x * t, y: a.y + v.y * t, z: a.z + v.z * t - 0.5 * G * t * t, t: t0 + t }) }
+    const v = timedVel(a, b, T1), n = Math.max(12, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / 0.5)) // <= 0.5 ft apart: a head between samples is not missed
+    for (let i = 1; i <= n; i++) { const t = T1 * i / n; pts.push({ x: a.x + v.x * t, y: a.y + v.y * t, z: a.z + v.z * t - 0.5 * G * t * t, t: t0 + t }) }
   }
   if (variant === 'bounce') {
     const f = { x: lerp(from.x, target.x, 0.6), y: lerp(from.y, target.y, 0.6), z: BALL_R }
