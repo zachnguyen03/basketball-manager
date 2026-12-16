@@ -4,6 +4,7 @@ import { BALL_R } from '../engine/court'
 import type { Game } from '../engine/types'
 import type { Snap } from '../loop'
 import type { PlayerHandle } from './player/Player'
+const _l = new THREE.Vector3(), _r = new THREE.Vector3()
 
 export interface BallHandle {
   /** Rendered position (three coords), valid after update(). */
@@ -45,12 +46,12 @@ export function Ball({ ref }: { ref?: Ref<BallHandle> }) {
       const b = g.ball, t = st.tgt
       let key: string = b.mode
       if (b.mode === 'held' || b.mode === 'dribble') {
-        key = `${b.mode}:${b.holder}`
+        key = b.mode + b.holder
         const h = players[g.players.findIndex((p) => p.id === b.holder)].animator
         const d = b.mode === 'dribble' ? h.dribbleBall() : null
         if (d) t.copy(d)
         else {
-          const l = h.socket('L'), r = h.socket('R')
+          const l = h.socket('L', _l), r = h.socket('R', _r)
           if (b.mode === 'held' && l.distanceTo(r) < 1.2) t.copy(l).add(r).multiplyScalar(0.5) // two hands on it
           else t.copy(b.hand === 'L' ? l : r)
         }

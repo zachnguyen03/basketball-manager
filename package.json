@@ -9,7 +9,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "sim": "tsx scripts/sim.ts",
-    "screens": "tsx scripts/screens.ts"
+    "screens": "tsx scripts/screens.ts",
+    "fps": "tsx scripts/fps.ts"
   },
   "dependencies": {
     "@react-three/drei": "^10.7.9",

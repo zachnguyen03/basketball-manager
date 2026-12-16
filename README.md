@@ -8,7 +8,7 @@ Later phases (franchise DB, tactics, executive UI) build on top of this.
 
 ```
 nba-manager/
-  scripts/  sim.ts (headless batch stats)  screens.ts (playwright screenshots)
+  scripts/  sim.ts (headless batch stats)  screens.ts (playwright screenshots)  fps.ts (rAF FPS)
   src/engine/      headless sim: vec, court, rng, types, timing, physics, movement, odds, game, ai/{offense,defense}
   src/renderer/    coords, Court, Hoop, Arena, Scene/MatchScene, Ball, Overlay, AnimationLab,
                    camera/BroadcastCamera, player/{rig, ik, clips, clipDefs/*, animator, dribble, Player}
@@ -16,6 +16,42 @@ nba-manager/
   src/ui/          store (zustand), Scorebug, PlayByPlay, DebugPanel
   src/loop.ts      fixed-step runner + snapshot interpolation
 ```
+
+## Run
+
+```
+npm install
+npm run dev          # http://localhost:5173 — live AI vs AI match at 1x
+npm run typecheck && npm test && npm run build
+```
+
+## Debug panel (top-left of the match view)
+
+Pause/Resume/Step, speed 0.25x–8x, camera (broadcast / high / baseline / follow / free orbit), render quality,
+overlays (targets, assignments, zones, skeleton), force a play, per-team defensive scheme, quarter length + seed + New game.
+Click a player to select: the panel shows their live animation layer weights and the follow camera tracks them.
+
+URL params (also used by the screenshot script): `?seed=N&warp=<sec>&cam=<mode>&paused=1&sel=<playerId>`;
+`?match=<sec>` = warp that many game seconds, then pause.
+
+## Animation Lab
+
+`http://localhost:5173/?lab` — pick any clip, scrub `t`, loop/play, crossfade A→B, locomotion blend sliders,
+upper-body modes, IK ball, skeleton overlay, height slider, side/front/34 views.
+Deep links: `?lab&clip=<name>&t=<0..1>&view=<side|front|34>`.
+
+## Scripts
+
+```
+npm run sim -- [games=10] [seed=1]            # headless batch: per-team-game averages (pace, PTS, FG%, 3P, FT, REB, AST, TOV, STL, BLK, PF)
+npm run screens -- <outDir> <spec…>           # headless Chromium (swiftshader) PNGs at 1280x720
+    lab:<clip>@<t>[:<view>]                   #   e.g. lab:pullup@.64
+    match:<seconds>[:<camera>[:seed=N|sel=ID]] #   e.g. match:40:follow:sel=hbk-c
+npm run fps -- [seconds=60]                   # live match at 1x, logs requestAnimationFrame FPS (no assert)
+```
+
+`screens` and `fps` need Playwright's Chromium (`npx playwright install chromium`). Software rendering is slow
+(~5 fps for `fps`); real GPUs are far faster, so treat it as a regression number, not a target.
 
 ## Global Constraints
 

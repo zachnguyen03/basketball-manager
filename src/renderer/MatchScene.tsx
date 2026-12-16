@@ -21,7 +21,8 @@ function camState(g: Game): CamState {
   if (g.phase === 'freethrow') return 'ft'
   if (g.phase === 'dead' || g.phase === 'final') return 'dead'
   const h = holder(g)
-  if (g.phase !== 'live' || !h) return 'set'
+  if (g.phase !== 'live') return 'set'
+  if (!h) return g.play?.type === 'fastbreak' ? 'break' : 'set' // ball in flight: don't pump the FOV on every pass
   const hp = attackHoop(g, h.team), dx = hp.x - h.pos.x, dy = hp.y - h.pos.y, d = Math.hypot(dx, dy)
   const speed = Math.hypot(h.vel.x, h.vel.y)
   if (d < 14 && h.vel.x * dx + h.vel.y * dy > 0 && speed > 3) return 'drive'

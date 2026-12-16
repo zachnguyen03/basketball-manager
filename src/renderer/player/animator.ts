@@ -87,6 +87,7 @@ export class Animator {
   /** Floor contact spot captured with the release: fixed in world space for the whole bounce. */
   private floorFix = new THREE.Vector3()
   private hasFloor = false
+  private sockTmp = new THREE.Vector3()
   private vel = { fwd: 0, side: 0 }
   private period = 0.5
   private lastPhase = 0
@@ -108,7 +109,7 @@ export class Animator {
   /** Current nonzero layer weights, keyed `lower.<clip>` / `upper.<clip>`. */
   weights(): Record<string, number> { return { ...this.weightRec } }
 
-  socket(hand: Hand): THREE.Vector3 { return this.rig.sockets[hand].getWorldPosition(new THREE.Vector3()) }
+  socket(hand: Hand, out = new THREE.Vector3()): THREE.Vector3 { return this.rig.sockets[hand].getWorldPosition(out) }
 
   /** Ball position for the current dribble (null when not dribbling). Call after update(). */
   dribbleBall(): THREE.Vector3 | null {
@@ -117,7 +118,7 @@ export class Animator {
   }
 
   private ctx(hand: Hand, speed: number, move?: string): DribbleCtx {
-    return { socket: this.socket(hand), release: this.release, floor: this.hasFloor ? this.floorFix : this.floorNow(hand, speed, move) }
+    return { socket: this.socket(hand, this.sockTmp), release: this.release, floor: this.hasFloor ? this.floorFix : this.floorNow(hand, speed, move) }
   }
 
   /** Floor spot for the current root pose, led by the ground velocity over the .42-period down leg. */
@@ -134,7 +135,7 @@ export class Animator {
 
   /** Release capture: the ball's up-leg start (socket) and the floor spot it will hit, both frozen until the next cycle. */
   private captureRelease(hand: Hand, speed: number, move?: string): void {
-    this.release.copy(this.socket(hand)); this.hasRelease = true
+    this.socket(hand, this.release); this.hasRelease = true
     this.floorFix.copy(this.floorNow(hand, speed, move)); this.hasFloor = true
   }
 
@@ -236,7 +237,7 @@ export class Animator {
     if (dribbleW > 0) {
       const p = this.dphase
       // One release per cycle: reset on wrap / contact approach; late-capture from the current socket if the window was skipped.
-      if (p < this.lastPhase - 0.01 || p >= 0.88) this.hasRelease = false
+      if (p < this.lastPhase - 0.01 || p >= 0.88) this.hasRelease = this.hasFloor = false
       this.lastPhase = p
       if (!this.hasRelease && p > 0.08 && p < 0.88) { this.captureRelease(this.dhand, s, move) }
       for (const [h, w] of [['R', this.modeW.dribbleR], ['L', this.modeW.dribbleR_m]] as const) {
