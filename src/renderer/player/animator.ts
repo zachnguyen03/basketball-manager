@@ -2,7 +2,7 @@ import * as THREE from 'three'
 import type { Action, Hand } from '../../engine/types'
 import type { BoneName, Rig } from './rig'
 import { HANDED, type LibraryEntry } from './clips'
-import { dribbleBallPos, floorSpot, type DribbleCtx } from './dribble'
+import { DRIBBLE, dribbleBallPos, floorSpot, type DribbleCtx } from './dribble'
 import { solveTwoBone } from './ik'
 
 export interface AnimInput {
@@ -63,6 +63,8 @@ interface Layered { entry: LibraryEntry; lower: THREE.AnimationAction; upper: TH
 interface Shot { key: string; name: string; layered: Layered; full: boolean; t: number; w: number; target: 0 | 1; fade: number }
 
 const _v = new THREE.Vector3(), _w = new THREE.Vector3(), _q = new THREE.Quaternion(), _e = new THREE.Euler()
+const _off = new THREE.Vector3(), _target = new THREE.Vector3(), _pole = new THREE.Vector3()
+const _handPos = new THREE.Vector3(), _upPos = new THREE.Vector3(), _sock = new THREE.Vector3()
 const POST_BONES: BoneName[] = ['Neck', 'Head', 'UpperArmL', 'ForeArmL', 'UpperArmR', 'ForeArmR']
 
 /** One per on-court player: blends locomotion/upper/one-shot layers on one mixer, then runs look-at and hand IK. */
@@ -84,6 +86,7 @@ export class Animator {
   private lastDribble: { phase: number; hand: Hand; speed: number; move?: string } | null = null
   private release = new THREE.Vector3()
   private hasRelease = false
+  private releaseHand: Hand | null = null
   /** Floor contact spot captured with the release: fixed in world space for the whole bounce. */
   private floorFix = new THREE.Vector3()
   private hasFloor = false
@@ -92,7 +95,7 @@ export class Animator {
   private period = 0.5
   private lastPhase = 0
   private dhand: Hand = 'R'
-  private animated = POST_BONES.map(() => new THREE.Quaternion())
+  private postBase = POST_BONES.map(() => new THREE.Quaternion())
   private yaw = 0
   private pitch = 0
 
@@ -109,6 +112,9 @@ export class Animator {
   /** Current nonzero layer weights, keyed `lower.<clip>` / `upper.<clip>`. */
   weights(): Record<string, number> { return { ...this.weightRec } }
 
+  /** Clip names an action asked for that the library does not have (surfaced in the debug panel). */
+  missing(): ReadonlySet<string> { return this.warned }
+
   socket(hand: Hand, out = new THREE.Vector3()): THREE.Vector3 { return this.rig.sockets[hand].getWorldPosition(out) }
 
   /** Ball position for the current dribble (null when not dribbling). Call after update(). */
@@ -121,7 +127,7 @@ export class Animator {
     return { socket: this.socket(hand, this.sockTmp), release: this.release, floor: this.hasFloor ? this.floorFix : this.floorNow(hand, speed, move) }
   }
 
-  /** Floor spot for the current root pose, led by the ground velocity over the .42-period down leg. */
+  /** Floor spot for the current root pose, led by the ground velocity over the down leg. */
   private floorNow(hand: Hand, speed: number, move?: string): THREE.Vector3 {
     const { root, bones } = this.rig
     const q = root.getWorldQuaternion(_q)
@@ -129,7 +135,7 @@ export class Animator {
     const feet = bones.FootL.getWorldPosition(new THREE.Vector3()).add(bones.FootR.getWorldPosition(_w)).multiplyScalar(0.5)
     const rootPos = root.getWorldPosition(new THREE.Vector3()); rootPos.y = 0
     const f = floorSpot(rootPos, fwd, left.clone().negate(), hand, speed, move, feet)
-    const lead = 0.42 * this.period
+    const lead = (DRIBBLE.floor - DRIBBLE.handHoldEnd) * this.period
     return f.addScaledVector(fwd, this.vel.fwd * lead).addScaledVector(left, this.vel.side * lead)
   }
 
@@ -137,6 +143,7 @@ export class Animator {
   private captureRelease(hand: Hand, speed: number, move?: string): void {
     this.socket(hand, this.release); this.hasRelease = true
     this.floorFix.copy(this.floorNow(hand, speed, move)); this.hasFloor = true
+    this.releaseHand = hand
   }
 
   update(input: AnimInput): void {
@@ -190,19 +197,23 @@ export class Animator {
       input.upper === 'dribble' ? (input.dribble?.hand === 'L' ? 'dribbleR_m' : 'dribbleR')
         : input.upper === 'hold' ? 'hold' : input.upper === 'defense' ? 'defenseHands' : 'armSwing'
     if (target !== this.modeTarget) { this.modeRate = 1 / upperFade(this.modeTarget, target); this.modeTarget = target }
+    for (const md of MODES) this.modeW[md] = clamp(this.modeW[md] + (md === target ? 1 : -1) * dt * this.modeRate, 0, 1)
+    // Smoothstep the ramps when reading them so crossfades keep continuous velocity at both ends;
+    // modeW itself stays raw ramp progress (normalised values must never be stored back into it).
+    const ss = (x: number) => x * x * (3 - 2 * x)
     let msum = 0
-    for (const md of MODES) {
-      this.modeW[md] = clamp(this.modeW[md] + (md === target ? 1 : -1) * dt * this.modeRate, 0, 1)
-      msum += this.modeW[md]
+    for (const md of MODES) msum += ss(this.modeW[md])
+    const mw = (md: LayerMode) => (msum > 0 ? ss(this.modeW[md]) / msum : 0)
+    if (input.dribble) {
+      if (input.dribble.hand !== this.dhand) this.hasRelease = this.hasFloor = false
+      this.dphase = input.dribble.phase
     }
-    if (msum > 0) for (const md of MODES) this.modeW[md] /= msum
-    if (input.dribble) this.dphase = input.dribble.phase
 
     for (const n of LOCO) {
       put('lower', n, lowerBase * loco[n])
-      put('upper', n, upperBase * this.modeW.armSwing * loco[n])
+      put('upper', n, upperBase * mw('armSwing') * loco[n])
     }
-    for (const md of MODES) if (md !== 'armSwing') put('upper', md, upperBase * this.modeW[md])
+    for (const md of MODES) if (md !== 'armSwing') put('upper', md, upperBase * mw(md))
 
     // --- clip times ---
     for (const n of LOCO) {
@@ -223,39 +234,45 @@ export class Animator {
     }
 
     // --- apply + post-pass ---
-    // The mixer skips writing a property whose animated value is unchanged, so undo last frame's post-pass edits ourselves.
-    POST_BONES.forEach((b, i) => this.rig.bones[b].quaternion.copy(this.animated[i]))
-    this.mixer.update(0)
-    POST_BONES.forEach((b, i) => this.animated[i].copy(this.rig.bones[b].quaternion))
+    this.mix()
     this.rig.root.updateMatrixWorld(true)
     this.lookAt(input.lookAt, dt)
 
     // Dribble IK/ball follow the mode weights (not input.dribble) so they fade with the pose.
     const move = input.action.kind === 'dribbleMove' ? input.action.variant : undefined
     if (input.dribble) this.dhand = input.dribble.hand
-    const dribbleW = this.modeW.dribbleR + this.modeW.dribbleR_m
+    const dribbleW = mw('dribbleR') + mw('dribbleR_m')
     if (dribbleW > 0) {
       const p = this.dphase
       // One release per cycle: reset on wrap / contact approach; late-capture from the current socket if the window was skipped.
-      if (p < this.lastPhase - 0.01 || p >= 0.88) this.hasRelease = this.hasFloor = false
+      if (p < this.lastPhase - 0.01 || p >= DRIBBLE.handHoldStart) this.hasRelease = this.hasFloor = false
       this.lastPhase = p
-      if (!this.hasRelease && p > 0.08 && p < 0.88) { this.captureRelease(this.dhand, s, move) }
-      for (const [h, w] of [['R', this.modeW.dribbleR], ['L', this.modeW.dribbleR_m]] as const) {
+      if (!this.hasRelease && p > DRIBBLE.handHoldEnd && p < DRIBBLE.handHoldStart) { this.captureRelease(this.dhand, s, move) }
+      for (const [h, w] of [['R', mw('dribbleR')], ['L', mw('dribbleR_m')]] as const) {
         if (w <= 0) continue
         this.holdBall(h, dribbleBallPos(p, h, this.ctx(h, s, move)), dribbleIk(p) * w * upperBase)
       }
     }
     if (input.ik) for (const h of ['L', 'R'] as const) { const p = input.ik[h]; if (p) this.holdBall(h, p, input.ik.weight) }
 
-    this.rig.root.updateMatrixWorld(true)
     if (dribbleW > 0) {
       this.lastDribble = { phase: this.dphase, hand: this.dhand, speed: s, move }
-      if (this.dphase <= 0.08) { this.captureRelease(this.dhand, s, move) }
+      if (this.dphase <= DRIBBLE.handHoldEnd) { this.captureRelease(this.dhand, s, move) }
     } else { this.lastDribble = null; this.hasFloor = false }
   }
 
-  private updateShots(input: AnimInput): void {
-    const { dt, now, action } = input
+  /**
+   * Run the mixer for the manually-driven clip times. The mixer skips writing a property whose
+   * animated value is unchanged, so last frame's post-pass quaternions are restored first and
+   * this frame's mixer output is snapshotted as the next restore base.
+   */
+  private mix(): void {
+    POST_BONES.forEach((b, i) => this.rig.bones[b].quaternion.copy(this.postBase[i]))
+    this.mixer.update(0)
+    POST_BONES.forEach((b, i) => this.postBase[i].copy(this.rig.bones[b].quaternion))
+  }
+
+  private updateShots(input: AnimInput): void {    const { dt, now, action } = input
     const name = clipName(action)
     const layered = name ? this.acts.get(name) : undefined
     if (name && !layered && !this.warned.has(name)) { this.warned.add(name); console.warn(`animator: missing clip "${name}"`) }
@@ -263,7 +280,8 @@ export class Animator {
     let cur = this.shots.find((s) => s.key === key)
     if (key && layered && !cur) {
       const fade = ENTER_FADE[action.kind] ?? 0.12
-      for (const o of this.shots) { o.target = 0; o.fade = fade }
+      // Interrupted one-shots fade out over their own exit time, not the incoming clip's enter time.
+      for (const o of this.shots) { o.target = 0; o.fade = EXIT_FADE }
       cur = { key, name: name!, layered, full: !UPPER_ONLY.has(action.kind), t: 0, w: 0, target: 1, fade }
       this.shots.push(cur)
     }
@@ -302,7 +320,6 @@ export class Animator {
     for (const [b, share] of [['Neck', 0.4], ['Head', 0.6]] as const) {
       this.rig.bones[b].quaternion.multiply(_q.setFromEuler(_e.set(-this.pitch * share, this.yaw * share, 0))) // +X pitches down
     }
-    this.rig.root.updateMatrixWorld(true)
   }
 
   /** Two-bone IK that puts the hand's ball socket at `ball`. */
@@ -310,19 +327,20 @@ export class Animator {
     if (weight <= 0) return
     const { bones, sockets, root, H } = this.rig
     const up = bones[`UpperArm${h}`], fore = bones[`ForeArm${h}`], hand = bones[`Hand${h}`]
-    const off = sockets[h].getWorldPosition(new THREE.Vector3()).sub(hand.getWorldPosition(_w))
-    const target = ball.clone().sub(off)
+    const off = _off.copy(sockets[h].getWorldPosition(_sock)).sub(hand.getWorldPosition(_handPos))
+    const target = _target.copy(ball).sub(off)
     // Elbow behind, out and down, in character space.
     const out = h === 'L' ? 1 : -1
-    const pole = new THREE.Vector3(out * 0.5, -1, -0.5).multiplyScalar(H * 0.4).applyQuaternion(root.getWorldQuaternion(_q)).add(up.getWorldPosition(_w))
+    const pole = _pole.set(out * 0.5, -1, -0.5).multiplyScalar(H * 0.4).applyQuaternion(root.getWorldQuaternion(_q)).add(up.getWorldPosition(_upPos))
     solveTwoBone(up, fore, hand, target, pole, weight)
   }
 }
 
-/** Dribble IK weight: ramps in .80→.88, holds through the contact window, ramps out .08→.14. */
+/** Dribble IK weight: ramps in before the hand hold, holds through the contact window, ramps out after the release. */
 function dribbleIk(p: number): number {
-  if (p >= 0.88 || p <= 0.08) return 1
-  if (p >= 0.8) return (p - 0.8) / 0.08
-  if (p < 0.14) return 1 - (p - 0.08) / 0.06
+  const { handHoldStart: start, handHoldEnd: end, ikIn, ikOut } = DRIBBLE
+  if (p >= start || p <= end) return 1
+  if (p >= start - ikIn) return (p - (start - ikIn)) / ikIn
+  if (p < end + ikOut) return 1 - (p - end) / ikOut
   return 0
 }

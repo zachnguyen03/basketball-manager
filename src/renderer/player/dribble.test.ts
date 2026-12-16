@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import * as THREE from 'three'
 import { BALL_R } from '../../engine/court'
-import { dribbleBallPos, floorSpot, type DribbleCtx } from './dribble'
+import { DRIBBLE, dribbleBallPos, floorSpot, type DribbleCtx } from './dribble'
 
 const v = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z)
 const ctx: DribbleCtx = { socket: v(1, 3, 2), release: v(1, 3, 2), floor: v(1.5, BALL_R, 3) }
@@ -37,5 +37,15 @@ describe('floorSpot', () => {
     expect(floorSpot(root, fwd, right, 'R', 0, 'crossover').z).toBeCloseTo(0.9)
     expect(floorSpot(root, fwd, right, 'R', 0, 'behindBack').z).toBeCloseTo(-0.6)
     expect(floorSpot(root, fwd, right, 'R', 0, 'betweenLegs', v(0.1, 0, 0.2)).z).toBeCloseTo(0.2)
+  })
+})
+
+describe('DRIBBLE landmarks', () => {
+  it('are the single source the ball path is built from', () => {
+    expect(DRIBBLE.handHoldEnd).toBeLessThan(DRIBBLE.floor)
+    expect(DRIBBLE.floor).toBeLessThan(DRIBBLE.handHoldStart)
+    expect(dribbleBallPos(DRIBBLE.handHoldEnd, 'R', ctx).distanceTo(ctx.socket)).toBe(0)
+    expect(dribbleBallPos(DRIBBLE.handHoldStart, 'R', ctx).distanceTo(ctx.socket)).toBe(0)
+    expect(dribbleBallPos(DRIBBLE.floor, 'R', ctx).y).toBeCloseTo(BALL_R, 9)
   })
 })

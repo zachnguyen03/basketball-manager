@@ -4,6 +4,7 @@ import { SAMPLE_TEAMS } from '../../data/sampleTeams'
 import { TIMING } from '../../engine/timing'
 import { actionDefs } from './clipDefs/actions'
 import { baseDefs } from './clipDefs/base'
+import { buildRig } from './rig'
 import { bake, buildLibrary, mirror, split, type ClipDef } from './clips'
 
 const H = SAMPLE_TEAMS[0].players[4].heightIn / 12
@@ -36,6 +37,36 @@ describe('clips', () => {
       const l = lower.tracks.map((t) => t.name), u = upper.tracks.map((t) => t.name)
       expect(l.filter((n) => u.includes(n))).toEqual([])
       expect([...l, ...u].sort()).toEqual(full.tracks.map((t) => t.name).sort())
+    }
+  })
+
+  it('shares one baked library per height (no per-player rebake)', () => {
+    expect(buildLibrary(H)).toBe(buildLibrary(H))
+  })
+
+  it('locomotion stride matches planted-foot speed (no foot skating)', () => {
+    // For a grounded foot, the clip must carry it backward at the body speed the stride implies.
+    // slideL is excluded: a shuffle keeps both feet down, so the planted-foot metric does not apply.
+    for (const name of ['jog', 'sprint', 'backpedal']) {
+      const rig = buildRig(SAMPLE_TEAMS[0].players[4], { primary: '#fff', secondary: '#000' })
+      const entry = buildLibrary(rig.H).get(name)!
+      const mixer = new THREE.AnimationMixer(rig.root)
+      const action = mixer.clipAction(entry.lower)
+      action.play()
+      const n = 240, dur = entry.def.duration, dtt = dur / n
+      let moved = 0, grounded = 0, prev: number | null = null
+      for (let i = 0; i <= n; i++) {
+        action.time = (i / n) * dur
+        mixer.update(0)
+        rig.root.updateMatrixWorld(true)
+        const foot = rig.bones.FootL.getWorldPosition(new THREE.Vector3())
+        if (prev !== null && foot.y < 0.1 * rig.H) { moved += Math.abs(foot.z - prev); grounded++ }
+        prev = foot.z
+      }
+      const footSpeed = moved / (grounded * dtt)
+      const strideSpeed = entry.def.strideFt! * (rig.H / 6.6) / dur
+      expect(footSpeed / strideSpeed).toBeGreaterThan(0.9)
+      expect(footSpeed / strideSpeed).toBeLessThan(1.1)
     }
   })
 

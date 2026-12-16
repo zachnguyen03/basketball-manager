@@ -48,7 +48,10 @@ function channel(def: ClipDef, get: (p: Pose) => number | undefined): number[] |
   return out
 }
 
-/** Uniform Catmull-Rom over key values; loops wrap neighbours, one-shots clamp. */
+/**
+ * Catmull-Rom over key values as cubic Hermite with time-scaled tangents, so uneven key spacing
+ * eases evenly (uniform spacing reduces to the classic formula). Loops wrap neighbours, one-shots clamp.
+ */
 function sample(vals: number[], times: number[], loop: boolean, dur: number, t: number): number {
   const n = vals.length
   if (n === 1) return vals[0]
@@ -61,9 +64,16 @@ function sample(vals: number[], times: number[], loop: boolean, dur: number, t: 
   }
   const idx = (k: number) => (loop ? mod(k, n) : Math.min(Math.max(k, 0), n - 1))
   const time = (k: number) => times[idx(k)] + (loop ? Math.floor(k / n) * dur : 0)
-  const u = (t - time(i)) / (time(i + 1) - time(i))
+  const [t0, t1, t2, t3] = [time(i - 1), time(i), time(i + 1), time(i + 2)]
   const [p0, p1, p2, p3] = [vals[idx(i - 1)], vals[idx(i)], vals[idx(i + 1)], vals[idx(i + 2)]]
-  return 0.5 * (2 * p1 + (p2 - p0) * u + (2 * p0 - 5 * p1 + 4 * p2 - p3) * u * u + (3 * p1 - p0 - 3 * p2 + p3) * u * u * u)
+  const h = t2 - t1
+  if (h <= 0) return p1
+  const u = (t - t1) / h
+  // Slope at each end of the segment; wrap through the neighbours in loops, one-sided at clamped ends.
+  const m1 = loop || i > 0 ? (p2 - p0) / (t2 - t0 || 1) : (p2 - p1) / h
+  const m2 = loop || i + 2 < n ? (p3 - p1) / (t3 - t1 || 1) : (p2 - p1) / h
+  const u2 = u * u, u3 = u2 * u
+  return (2 * u3 - 3 * u2 + 1) * p1 + (u3 - 2 * u2 + u) * h * m1 + (-2 * u3 + 3 * u2) * p2 + (u3 - u2) * h * m2
 }
 
 export function bake(def: ClipDef, H: number): THREE.AnimationClip {
@@ -117,15 +127,22 @@ export function split(clip: THREE.AnimationClip): { lower: THREE.AnimationClip; 
   return { lower: part(LOWER), upper: part(UPPER) }
 }
 
+/** Baked libraries by height in inches: players' heights are whole inches, so the bake is exact and shared. */
+const libraryCache = new Map<number, Map<string, LibraryEntry>>()
+
 export function buildLibrary(H: number): Map<string, LibraryEntry> {
+  const inches = Math.round(H * 12)
+  const cached = libraryCache.get(inches)
+  if (cached) return cached
   const lib = new Map<string, LibraryEntry>()
   const add = (def: ClipDef) => {
-    const full = bake(def, H)
+    const full = bake(def, inches / 12)
     lib.set(def.name, { def, full, ...split(full) })
   }
   for (const def of DEF_SETS.flat()) {
     add(def)
     if (HANDED.has(def.name)) add(mirror(def))
   }
+  libraryCache.set(inches, lib)
   return lib
 }

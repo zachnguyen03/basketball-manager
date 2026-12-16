@@ -8,15 +8,15 @@ type Leg = [number, number, number?, number?]
 
 const R2D = Math.PI / 180
 const cos = (d: number) => Math.cos(d * R2D)
-/** hipsY (fraction of H) that keeps a foot flat on the ground for hip flexion f and knee k. */
-const drop = (f: number, k: number) => 0.235 * cos(f) + 0.232 * cos(k - f) - 0.467
+/** hipsY (fraction of H) that keeps a foot flat on the ground for hip flexion f, knee k and abduction a. */
+const drop = (f: number, k: number, a = 0) => (0.235 * cos(f) + 0.232 * cos(k - f)) * cos(a) - 0.467
 
 const leg = (s: 'L' | 'R', [f, k, abd = 0, toe = 0]: Leg): Pose => {
   const sg = s === 'L' ? 1 : -1
   return { [`UpLeg${s}`]: [-f, 0, sg * abd], [`Leg${s}`]: [k, 0, 0], [`Foot${s}`]: [-(k - f) + toe, 0, -sg * abd * 0.6] }
 }
-/** Legs (right, left). Without `y` the hips sit so the shallower leg's foot stays on the floor. */
-const legs = (r: Leg, l: Leg = r, y?: number): Pose => ({ ...leg('R', r), ...leg('L', l), hipsY: y ?? Math.max(drop(r[0], r[1]), drop(l[0], l[1])) })
+/** Legs (right, left). Without `y` the hips sit so the shallower leg's foot stays on the floor (the deeper leg's foot floats rather than sinking). */
+const legs = (r: Leg, l: Leg = r, y?: number): Pose => ({ ...leg('R', r), ...leg('L', l), hipsY: y ?? Math.max(drop(r[0], r[1], r[2]), drop(l[0], l[1], l[2])) })
 const arm = (s: 'L' | 'R', [raise, out, elbow, hand = 0]: Arm): Pose => ({
   [`UpperArm${s}`]: [-raise, 0, (s === 'L' ? 1 : -1) * out], [`ForeArm${s}`]: [-elbow, 0, 0], [`Hand${s}`]: [-hand, 0, 0],
 })

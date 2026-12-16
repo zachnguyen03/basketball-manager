@@ -66,7 +66,10 @@ export function MatchScene() {
     if (ui.selectedId && loop.hz >= 0.1) {
       loop.hz = 0
       const i = g.players.findIndex((p) => p.id === ui.selectedId)
-      if (i >= 0) ui.setWeights(hs[i].animator.weights())
+      if (i >= 0) {
+        const an = hs[i].animator
+        ui.setWeights({ ...an.weights(), ...Object.fromEntries([...an.missing()].map((n) => [`missing.${n}`, 1])) })
+      }
     }
     if (++loop.frames === 3) (window as unknown as { __ready: boolean }).__ready = true
   }, -1)

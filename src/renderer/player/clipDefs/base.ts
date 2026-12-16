@@ -57,11 +57,11 @@ export const baseDefs: ClipDef[] = [
     keys: cycle(0.75, gait({ dur: 0.75, hip: 35, kMin: 10, kMax: 75, arm: 30, elbow: 80, lean: 8, hipsY: -0.005 })),
   },
   {
-    name: 'sprint', duration: 0.55, loop: true, strideFt: 13,
+    name: 'sprint', duration: 0.55, loop: true, strideFt: 15.4,
     keys: cycle(0.55, gait({ dur: 0.55, hip: 55, kMin: 15, kMax: 100, arm: 50, elbow: 85, lean: 18, hipsY: -0.022, bob: 0.012, armBase: -20 })),
   },
   {
-    name: 'backpedal', duration: 0.6, loop: true, strideFt: 5,
+    name: 'backpedal', duration: 0.6, loop: true, strideFt: 3.8,
     keys: cycle(0.6, gait({ dur: 0.6, hip: 22, kMin: 40, kMax: 70, arm: 12, elbow: 60, lean: 8, hipsY: -0.05, bob: 0.005, dir: -1, armBase: -25, armZ: 30 })),
   },
   {

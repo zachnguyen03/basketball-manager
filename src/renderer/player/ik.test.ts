@@ -47,4 +47,17 @@ describe('solveTwoBone', () => {
     root.updateMatrixWorld(true)
     ;[upper, mid, end].forEach((b, i) => expect(b.quaternion.angleTo(q[i])).toBe(0))
   })
+
+  it('blends the solved pose by weight instead of snapping to it', () => {
+    const { root, upper, mid, end } = chain()
+    const t = new THREE.Vector3(0.8, -0.9, 0.7)
+    const u0 = upper.quaternion.clone(), m0 = mid.quaternion.clone()
+    solveTwoBone(upper, mid, end, t, POLE, 1)
+    const u1 = upper.quaternion.clone(), m1 = mid.quaternion.clone()
+    upper.quaternion.copy(u0); mid.quaternion.copy(m0)
+    root.updateMatrixWorld(true)
+    solveTwoBone(upper, mid, end, t, POLE, 0.5)
+    expect(upper.quaternion.angleTo(u0.clone().slerp(u1, 0.5))).toBeLessThan(1e-6)
+    expect(mid.quaternion.angleTo(m0.clone().slerp(m1, 0.5))).toBeLessThan(1e-6)
+  })
 })

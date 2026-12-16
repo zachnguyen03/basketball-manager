@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import * as THREE from 'three'
 import type { Action } from '../../engine/types'
 import { SAMPLE_TEAMS } from '../../data/sampleTeams'
 import { Animator, type AnimInput } from './animator'
@@ -77,6 +78,19 @@ describe('Animator', () => {
     an.update(inp({ dt: 1, upper: 'dribble', dribble: { phase: 0.95, hand: 'R' } }))
     an.update(inp({ dt: 0.05, upper: 'armSwing' }))
     expect(an.dribbleBall()).not.toBeNull()
+  })
+
+  it('does not accumulate the look-at post-pass on bones the mixer stops writing', () => {
+    const { an, rig } = setup()
+    const act: Action = { ...NONE, kind: 'closeout', variant: '', start: 0, end: 100 }
+    const lookAt = new THREE.Vector3(20, 6, 20)
+    let now = 0
+    const run = (n: number) => { for (let i = 0; i < n; i++, now += 1 / 60) an.update(inp({ action: act, lookAt, dt: 1 / 60, now })) }
+    run(300)
+    const settled = rig.bones.Head.quaternion.clone()
+    run(300)
+    // Without the pre-mixer restore, every frame would multiply another look-at rotation onto the held end pose.
+    expect(rig.bones.Head.quaternion.angleTo(settled)).toBeLessThan(1e-3)
   })
 
   it('time-warps a one-shot so its release marker lands on the engine release tick (scale clamped to .5..2)', () => {
