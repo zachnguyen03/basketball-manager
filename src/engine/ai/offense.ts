@@ -3,9 +3,10 @@ import type { Side, SpotName } from '../court'
 import type { Vec2 } from '../vec'
 import { attackSide, isThree, spot, toUV, zone } from '../court'
 import { add, dist, dot, norm, perpLeft, scale, sub } from '../vec'
-import { attackHoop, holder, looseSpot, onBall, opponents, setTarget, startDribbleMove, startPass, startScreen, startShot, teammates } from '../game'
-import { bodyRadius } from '../movement'
-import { maxJump, reachFt } from '../timing'
+import { attackHoop, bodyBox, holder, passPath, looseSpot, onBall, opponents, setTarget, startDribbleMove, startPass, startScreen, startShot, teammates } from '../game'
+import { bodyRadius, steerAround } from '../movement'
+import { heightFt, maxJump, reachFt } from '../timing'
+import { hitBody } from '../physics'
 import { interceptChance, shotMake } from '../odds'
 
 /** Per-play scratch state stored in `g.play.data`. */
@@ -23,7 +24,7 @@ const pd = (g: Game): PD => g.play!.data as PD
 interface Slot { pos: Vec2; urg: number; role: string; free: boolean; face: Vec2 | null }
 type Plan = Map<PlayerState, Slot>
 interface Shot { kind: 'shoot' | 'layup' | 'dunk'; variant: string; ep: number }
-interface PassOpt { m: PlayerState; variant: PassVariant; alley: boolean; risk: number; v: number }
+interface PassOpt { m: PlayerState; variant: PassVariant; alley: boolean; risk: number; v: number; blocked: boolean }
 
 const ALL5: SpotName[] = ['top', 'wingL', 'wingR', 'cornerL', 'cornerR']
 const SPACE_SPOTS: SpotName[] = [...ALL5, 'slotL', 'slotR']
@@ -56,6 +57,17 @@ function passRisk(g: Game, from: PlayerState, to: Vec2, variant: PassVariant): n
   let keep = 1
   for (const o of opponents(g, from)) keep *= 1 - interceptChance(o, segDist(o.pos, from.pos, to), variant)
   return 1 - keep
+}
+/** Whether a pass of `variant` released now meets a body (anyone but the receiver; margin covers drift): the same geometry the engine's deflections use. */
+export function laneBlocked(g: Game, from: PlayerState, to: PlayerState, variant: PassVariant, windup = 0.35): boolean {
+  const start = { x: from.pos.x, y: from.pos.y, z: heightFt(from.info) * 0.55 }, path = passPath(start, to, variant), end = path[path.length - 1]
+  return g.players.some(o => o !== from && o !== to && path.some(q => {
+    if (q.z < 1.1 || (q.t < 0.15 && o.guarding === from.id) || Math.hypot(q.x - end.x, q.y - end.y, q.z - end.z) < 3.5) return false
+    const t = Math.min(q.t + windup, 1) // bodies drift during the wind-up (none left at release) and the flight; a defender also closes out on the catch point at ~18 ft/s
+    const hit = (pos: Vec2): boolean => hitBody({ x: q.x, y: q.y, z: q.z }, { x: 0, y: 0, z: 0 }, bodyBox({ ...o, pos }, variant === 'lob' || variant === 'overhead' ? 1.2 : 0.8))
+    const gap = dist(o.pos, end), k = o.team === from.team ? 0 : Math.min(1, 18 * t / Math.max(gap, 1e-6))
+    return hit({ x: o.pos.x + o.vel.x * t, y: o.pos.y + o.vel.y * t }) || (k > 0 && hit({ x: o.pos.x + (end.x - o.pos.x) * k, y: o.pos.y + (end.y - o.pos.y) * k }))
+  }))
 }
 /** Spot of the 5-out set the handler is at (within 8 ft), else the top. */
 function handlerSpot(g: Game, side: Side, h: PlayerState): SpotName {
@@ -98,7 +110,7 @@ function apply(g: Game, plan: Plan): void {
   for (const [p, s] of plan) {
     p.role = s.role
     if (p.action.kind !== 'none' || (b.mode === 'flight' && b.to === p.id)) continue
-    setTarget(p, s.pos, s.urg)
+    setTarget(p, s.role === 'cutter' || s.role === 'roller' || s.role === 'runner' ? steerAround(g, p, s.pos) : s.pos, s.urg)
     p.faceTo = s.face
   }
 }
@@ -231,24 +243,33 @@ function chooseShot(g: Game, h: PlayerState, side: Side): Shot {
   return { kind, variant, ep: shotMake(g, h, kind, variant, cd, def) * (isThree(h.pos, side) ? 3 : 2) }
 }
 
+/** Value cost of an arc pass: slower, and a lane that needs one is a contested one. */
+const ARC_COST: Partial<Record<PassVariant, number>> = { overhead: 0.02, lob: 0.04 }
+
 function passOptions(g: Game, h: PlayerState, side: Side): PassOpt[] {
   const rim = attackHoop(g, h.team)
   return teammates(g, h).filter(m => dist(m.pos, h.pos) <= 45).map(m => {
     const md = dist(m.pos, rim), mc = closest(g, m)
     const alley = md < 6 && canDunk(m) && laneOpen(g, m) && (m.role === 'roller' || m.role === 'cutter')
-    let variant: PassVariant = 'lob', risk: number
-    if (alley) risk = passRisk(g, h, m.pos, 'lob')
-    else {
-      const rc = passRisk(g, h, m.pos, 'chest'), rb = passRisk(g, h, m.pos, 'bounce')
-      variant = rb < rc - 0.01 ? 'bounce' : 'chest'
-      risk = Math.min(rc, rb < rc - 0.01 ? rb : rc)
+    let variant: PassVariant = 'lob', risk = alley ? passRisk(g, h, m.pos, 'lob') : 1, blocked = false
+    if (!alley) {
+      // straight lanes first (chest, or a bounce under the blocker), then arcs over him; none clear = blocked, not an option
+      const groups: PassVariant[][] = dist(m.pos, h.pos) >= 5 ? [['chest', 'bounce'], ['overhead', 'lob']] : [['chest', 'bounce']]
+      for (const group of groups) {
+        const clear = group.filter(v => !laneBlocked(g, h, m, v)).map(v => ({ v, r: passRisk(g, h, m.pos, v) }))
+        if (!clear.length) continue
+        const pick = clear.reduce((x, y) => (y.r < x.r - 0.01 ? y : x))
+        variant = pick.v; risk = pick.r
+        break
+      }
+      if (risk === 1) { blocked = true; variant = 'chest'; risk = passRisk(g, h, m.pos, 'chest') }
     }
     const kind = alley ? 'dunk' : md <= 8 ? 'layup' : 'shoot'
     const ep = shotMake(g, m, kind, alley ? 'alleyOop' : kind === 'layup' ? 'fingerRoll' : 'set', mc.d + 3, mc.def) * (isThree(m.pos, side) ? 3 : 2)
-    return { m, variant, alley, risk, v: ep * (1 - risk) - 0.12 }
+    return { m, variant, alley, risk, v: ep * (1 - risk) - 0.12 - (alley ? 0 : ARC_COST[variant] ?? 0), blocked }
   })
 }
-const doPass = (g: Game, h: PlayerState, o: PassOpt): void => startPass(g, h, o.m, o.variant, o.alley ? { alleyOop: true } : undefined)
+const doPass = (g: Game, h: PlayerState, o: PassOpt): void => startPass(g, h, o.m, o.variant, { alleyOop: o.alley, holdIfBlocked: true })
 
 const MOVES: [MoveVariant, number][] = [['crossover', 0.3], ['betweenLegs', 0.2], ['behindBack', 0.15], ['hesitation', 0.15], ['stepback', 0.1], ['speedBurst', 0.1]]
 
@@ -271,14 +292,18 @@ function maybeMove(g: Game, h: PlayerState): boolean {
 
 function driveStep(g: Game, h: PlayerState, side: Side): void {
   const D = pd(g), rim = attackHoop(g, h.team), d = dist(h.pos, rim), od = onBall(g, h)
-  const blocked = d <= 8 && opponents(g, h).some(o => !(o === od && o.beatenUntil > g.t) && dist(o.pos, h.pos) < 3 && dot(sub(o.pos, h.pos), sub(rim, h.pos)) > 0)
-  if (d <= 3.5 || blocked) {
+  const to = norm(sub(rim, h.pos)) // blocked = a body ahead, within 3 ft, still in the lane (one that is merely beside the path can be driven around)
+  const blocked = d <= 5.5 && opponents(g, h).some(o => {
+    const w = sub(o.pos, h.pos)
+    return !(o === od && o.beatenUntil > g.t) && dist(o.pos, h.pos) < bodyRadius(h.info) + bodyRadius(o.info) + 0.6 && dot(w, to) > 0 && Math.abs(w.x * to.y - w.y * to.x) < bodyRadius(h.info) + bodyRadius(o.info) + 0.5
+  })
+  if (d <= 3.5 || blocked || urgentClock(g) < 1.2) { // out of time on a stalled drive: shoot
     D.driving = 0
     const s = chooseShot(g, h, side)
-    const kick = blocked && d > 3.5 ? best(passOptions(g, h, side).filter(o => o.risk < 0.25 && !o.alley), o => o.v) : undefined // collapse: kick out
+    const kick = blocked && d > 3.5 && urgentClock(g) >= 1.2 ? best(passOptions(g, h, side).filter(o => o.risk < 0.25 && !o.alley && !o.blocked), o => o.v) : undefined // collapse: kick out
     if (kick && kick.v > s.ep) return doPass(g, h, kick)
     startShot(g, h, s.kind, s.variant)
-  } else if (!maybeMove(g, h)) setTarget(h, spot(side, 'rim'), 1)
+  } else if (!maybeMove(g, h)) setTarget(h, steerAround(g, h, spot(side, 'rim')), 1)
 }
 
 function decide(g: Game, h: PlayerState, side: Side): void {
@@ -297,18 +322,18 @@ function decide(g: Game, h: PlayerState, side: Side): void {
     return
   }
   if (type === 'motion' && g.t >= (D.nextRev ?? 0) && since >= 0.6) { // reversal pass to the other side
-    const ok = passes.filter(o => o.risk < 0.25 && !o.alley)
+    const ok = passes.filter(o => o.risk < 0.25 && !o.alley && !o.blocked)
     const rev = best(ok, o => Math.abs(toUV(side, o.m.pos).v - toUV(side, h.pos).v))
     D.nextRev = g.t + g.rng.range(2, 3)
     if (rev) return doPass(g, h, rev)
   }
-  let probe = 0.85 * sc / 24
+  let probe = 1.04 * sc / 24
   if (type === 'iso' && D.iso === h.id && g.t - (D.caughtAt ?? g.t) < 4) probe += 0.2
   if (type === 'pnr' && (D.stage ?? 0) < 3) probe += 0.3
   const vals = [probe, shootV, driveV, ...passes.map(o => {
-    if (type === 'post' && o.m.id === D.poster && !D.entered) return o.risk < 0.15 ? o.v + 0.3 : -Infinity
-    if (type === 'iso' && o.m.id === D.iso && D.iso !== h.id) return o.v + 0.4
-    return o.v
+    if (type === 'post' && o.m.id === D.poster && !D.entered) return o.risk < 0.15 && !o.blocked ? o.v + 0.3 : -Infinity
+    if (o.blocked) return -Infinity // no clear lane: not an option
+    return type === 'iso' && o.m.id === D.iso && D.iso !== h.id ? o.v + 0.4 : o.v
   })]
   const mx = Math.max(...vals), temp = 0.12 + (1 - r.offIQ / 100) * 0.15
   const i = g.rng.weighted(vals.map(v => ({ w: Math.exp((v - mx) / temp) })))
@@ -323,7 +348,7 @@ function postThink(g: Game, h: PlayerState, side: Side): void {
   D.entered = true
   if (urgentClock(g) < 4) return decide(g, h, side)
   if (opponents(g, h).filter(o => dist(o.pos, h.pos) < 6).length >= 2) { // kick-out
-    const o = best(passOptions(g, h, side).filter(x => x.risk < 0.3), x => x.v)
+    const o = best(passOptions(g, h, side).filter(x => x.risk < 0.3 && !x.blocked), x => x.v)
     if (o) return doPass(g, h, o)
   }
   if (el < 2.5 && d > 3.5) { // back down
@@ -343,13 +368,13 @@ function postThink(g: Game, h: PlayerState, side: Side): void {
 function fastThink(g: Game, h: PlayerState, side: Side): void {
   const rim = attackHoop(g, h.team), d = dist(h.pos, rim)
   if (d <= 12 && !laneOpen(g, h)) { // a defender between: pass to the open runner or pull up
-    const o = best(passOptions(g, h, side).filter(x => x.risk < 0.2 && x.m.role === 'runner' && closest(g, x.m).d > OPEN - 1), x => x.v)
+    const o = best(passOptions(g, h, side).filter(x => x.risk < 0.2 && !x.blocked && x.m.role === 'runner' && closest(g, x.m).d > OPEN - 1), x => x.v)
     if (o) return doPass(g, h, o)
     const s = chooseShot(g, h, side)
     return startShot(g, h, s.kind, s.variant)
   }
   if (d <= 3.5) { const s = chooseShot(g, h, side); return startShot(g, h, s.kind, s.variant) }
-  setTarget(h, spot(side, 'rim'), 1)
+  setTarget(h, steerAround(g, h, spot(side, 'rim')), 1)
 }
 
 function handlerThink(g: Game, h: PlayerState, side: Side): void {
@@ -364,7 +389,7 @@ function handlerThink(g: Game, h: PlayerState, side: Side): void {
   if (od.beatenUntil > g.t && d > 6) D.driving = Math.max(D.driving ?? 0, g.t + 2.5)
   if (type === 'pnr' && D.stage === 2 && scr && scr !== h) { // drive past the screen
     const away = norm(sub(scr.pos, onBall(g, h).pos)), toRim = norm(sub(rim, scr.pos))
-    return setTarget(h, add(add(scr.pos, scale(away, 4)), scale(toRim, 6)), 1)
+    return setTarget(h, steerAround(g, h, add(add(scr.pos, scale(away, 4)), scale(toRim, 6))), 1)
   }
   if (g.t < (D.driving ?? 0)) return driveStep(g, h, side)
   setTarget(h, h.pos, 0)
@@ -409,7 +434,7 @@ function managePlay(g: Game, h: PlayerState, side: Side): void {
 function crash(g: Game, team: number, side: Side): void {
   const at = looseSpot(g), plan: Plan = new Map()
   const mates = g.players.filter(p => p.team === team && p.action.kind === 'none')
-  const crashers = mates.filter(p => p.info.pos === 'SF' || isBig(p)).sort((a, b) => b.info.r.rebound - a.info.r.rebound).slice(0, 2)
+  const crashers = mates.filter(p => p.info.pos === 'SF' || isBig(p)).sort((a, b) => b.info.r.rebound - a.info.r.rebound).slice(0, 3)
   const rest = mates.filter(p => !crashers.includes(p)), safety = best(rest, p => p.info.r.handle)
   for (const p of crashers) put(plan, p, { x: at.x, y: at.y }, 1, 'rebounder')
   if (safety) put(plan, safety, spot(side, 'top'), 1, 'safety')
@@ -431,7 +456,7 @@ function inbound(g: Game, side: Side): void {
   fill(g, side, plan, mates.slice(2), ALL5)
   apply(g, plan)
   if (g.t < ib.readyAt || p0.action.kind !== 'none' || g.ball.mode !== 'held') return
-  const o = best(passOptions(g, p0, side).filter(x => mates.slice(0, 2).includes(x.m)), x => closest(g, x.m).d - 20 * x.risk)
+  const o = best(passOptions(g, p0, side).filter(x => mates.slice(0, 2).includes(x.m)), x => closest(g, x.m).d - 20 * x.risk - (x.blocked ? 30 : 0))
   if (o) doPass(g, p0, o)
 }
 

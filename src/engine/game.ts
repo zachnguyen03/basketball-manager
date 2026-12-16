@@ -8,20 +8,24 @@ import { Rng } from './rng'
 import { clamp, dist, fromAngle, lerp, norm } from './vec'
 import { BALL_R, RIM_H, attackSide, fromUV, hoop, isOut, isThree, spot, toUV } from './court'
 import { TIMING, heightFt, maxJump, reachFt } from './timing'
+import type { BodyHit } from './physics'
 import { G, hitBody, simulateFlight, solveShot, stepBall } from './physics'
 import { bodyRadius, movePlayer, resolveContacts } from './movement'
 import * as odds from './odds'
 import { defenseThink } from './ai/defense'
-import { offenseThink } from './ai/offense'
+import { laneBlocked, offenseThink } from './ai/offense'
 
 export const DT = 1 / 60
 const TORSO = 0.6 // ball-contact torso = bodyRadius x this (bodyRadius is the contact-spacing radius, arms included)
-export const GLANCE_P = 0.1
+const CATCH_R = 3.5 // inside this reach of the receiver the catch wins over a body hit
+const OFF_LOOSE = 1.6 // a deflected pass ricochets back toward its own team: its players get the ball more often
+const OFF_BOARD = 4 // offensive-rebound weight (bodies now box out for real; calibration)
+const LEGS = 1.1 // a pass below this height goes between the legs (a bounce pass under a body is clear)
 const OFFENSE_TICK = 0, DEFENSE_TICK = 3 // tick % 6
 
 // ───────────────────────── scratch state (not part of the Game contract) ─────────────────────────
 
-interface PassState { from: string; to: string; variant: PassVariant; alleyOop: boolean; launched: boolean; launchT: number; bounced: boolean; rolled: Set<string>; glanced: Set<string> }
+interface PassState { from: string; to: string; variant: PassVariant; alleyOop: boolean; launched: boolean; launchT: number; holdIfBlocked: boolean; bounced: boolean; rolled: Set<string> }
 interface Scratch {
   flight: FlightScratch      // {scored,out} for the ball currently in flight
   jumpWinner: TeamIdx
@@ -409,10 +413,10 @@ export function startShot(g: Game, p: PlayerState, kind: 'shoot' | 'layup' | 'du
 
 const PASS_SPEED: Record<PassVariant, number> = { chest: 38, overhead: 34, bounce: 30, lob: 24 }
 
-export function startPass(g: Game, from: PlayerState, to: PlayerState, variant: PassVariant, opts?: { alleyOop?: boolean }): void {
+export function startPass(g: Game, from: PlayerState, to: PlayerState, variant: PassVariant, opts?: { alleyOop?: boolean; holdIfBlocked?: boolean }): void {
   begin(g, from, 'pass', variant, variant)
   gatherBall(g, from)
-  sx(g).pass = { from: from.id, to: to.id, variant, alleyOop: opts?.alleyOop ?? false, launched: false, launchT: 0, bounced: false, rolled: new Set(), glanced: new Set() }
+  sx(g).pass = { from: from.id, to: to.id, variant, alleyOop: opts?.alleyOop ?? false, launched: false, launchT: 0, holdIfBlocked: opts?.holdIfBlocked ?? false, bounced: false, rolled: new Set() }
   from.faceTo = { x: to.pos.x, y: to.pos.y }
 }
 
@@ -525,7 +529,10 @@ function updateBall(g: Game, x: Scratch): void {
   if (x.pass && !x.pass.launched) {
     const from = pl(g, x.pass.from)
     if (from.action.kind !== 'pass') x.pass = null
-    else if (g.t >= (from.action.keys.release ?? g.t)) launchPass(g, x, from)
+    else if (g.t >= (from.action.keys.release ?? g.t)) {
+      if (x.pass.holdIfBlocked && g.phase === 'live' && !x.pass.alleyOop && laneBlocked(g, from, pl(g, x.pass.to), x.pass.variant, 0)) { from.action = noAction(from.action.hand); x.pass = null } // a body stepped into the lane during the wind-up: hold the ball
+      else launchPass(g, x, from)
+    }
   }
   if (g.pendingShot && !x.shotLaunched) {
     const sh = pl(g, g.pendingShot.shooter), key = g.pendingShot.kind === 'dunk' ? 'contact' : 'release'
@@ -571,19 +578,33 @@ const timedVel = (from: Vec3, to: Vec3, T: number): Vec3 => ({
 })
 
 /** Where/when a pass of `variant` reaches a receiver moving at constant velocity. */
-function leadTarget(from: Vec3, to: PlayerState, variant: PassVariant): { target: Vec3; T: number } {
+export function leadTarget(from: Vec3, to: PlayerState, variant: PassVariant): { target: Vec3; T: number } {
   const z = heightFt(to.info) * 0.7
   let T = 0.5, target: Vec3 = { x: to.pos.x, y: to.pos.y, z }
   for (let i = 0; i < 4; i++) {
     target = { x: clamp(to.pos.x + to.vel.x * T, -47, 47), y: clamp(to.pos.y + to.vel.y * T, -25, 25), z } // receivers stop at the lines
     const d = Math.hypot(target.x - from.x, target.y - from.y, target.z - from.z)
     T = Math.max(0.15, d / PASS_SPEED[variant])
-    if (variant === 'lob') {
-      const apex = Math.max(from.z, z) + 6
+    if (variant === 'lob' || variant === 'overhead') {
+      const apex = Math.max(from.z, z) + (variant === 'lob' ? 4.5 : 3.5)
       T = Math.max(T, Math.sqrt(2 * G * (apex - from.z)) / G + Math.sqrt(2 * (apex - z) / G))
     }
   }
   return { target, T }
+}
+
+/** Sampled flight of a pass launched now (same maths as launchPass/rebounce), for lane checks. */
+export function passPath(from: Vec3, to: PlayerState, variant: PassVariant): (Vec3 & { t: number })[] {
+  const { target, T } = leadTarget(from, to, variant), pts: (Vec3 & { t: number })[] = []
+  const leg = (a: Vec3, b: Vec3, t0: number, T1: number): void => {
+    const v = timedVel(a, b, T1)
+    for (let i = 1; i <= 12; i++) { const t = T1 * i / 12; pts.push({ x: a.x + v.x * t, y: a.y + v.y * t, z: a.z + v.z * t - 0.5 * G * t * t, t: t0 + t }) }
+  }
+  if (variant === 'bounce') {
+    const f = { x: lerp(from.x, target.x, 0.6), y: lerp(from.y, target.y, 0.6), z: BALL_R }
+    leg(from, f, 0, 0.6 * T); leg(f, target, 0.6 * T, 0.4 * T)
+  } else leg(from, target, 0, T)
+  return pts
 }
 
 function launchPass(g: Game, x: Scratch, from: PlayerState): void {
@@ -710,7 +731,7 @@ function onMake(g: Game, x: Scratch, b: Extract<Game['ball'], { mode: 'flight' }
   if (pts === 3) bx.tpm++
   g.pendingShot = null
   const lp = g.lastPass
-  const ast = lp && lp.to === sh.id && g.t - lp.t < 4.3 ? pl(g, lp.from) : null
+  const ast = lp && lp.to === sh.id && g.t - lp.t < 5.8 ? pl(g, lp.from) : null
   if (ast) g.box[ast.id].ast++
   emit(g, 'make', `${sh.info.name} makes ${x.shotDesc}${ast ? ` (${ast.info.name} assists)` : ''}`, sh, side)
   if (x.foulShots) startShootingFts(g, x, sh, 1) // and-1
@@ -747,12 +768,18 @@ function updateFlight(g: Game, x: Scratch): void {
   if (b.kind === 'pass') {
     const to = pl(g, b.to!)
     // inside the receiver's catch radius the catch wins over a body hit
-    if (dist3(g.ballPos, { x: to.pos.x, y: to.pos.y, z: heightFt(to.info) * 0.7 }) > 2.5 && bodyCollide(g, x, b)) return // loose for at least this tick
+    if (dist3(g.ballPos, { x: to.pos.x, y: to.pos.y, z: heightFt(to.info) * 0.7 }) > CATCH_R && bodyCollide(g, x, b)) return // loose for at least this tick
     passChecks(g, x, b)
   } else if (b.kind === 'loose') {
     tryGrab(g, x, b) // a reachable loose ball is grabbed, not tipped
     if (g.ball === b && b.kind === 'loose') bodyCollide(g, x, b)
   }
+}
+
+/** Ball-contact volume of a player: torso cylinder (TORSO x spacing radius), hands 1.4 ft up to reach height only while contesting. */
+export function bodyBox(p: PlayerState, margin = 0): BodyHit {
+  const t = bodyRadius(p.info) * TORSO + margin
+  return { pos: p.pos, z: p.z, heightFt: heightFt(p.info), r: t, handR: p.action.kind === 'contest' ? 1.4 + margin : 0, handTop: reachFt(p.info) + (p.z > 0.05 ? p.z : 0) }
 }
 
 /** Passes and loose balls bounce off players' bodies/hands; the receiver (always) and passer (first 0.15 s) are exempt. A hit makes the ball loose; tryGrab/out rules decide the rest. */
@@ -761,17 +788,9 @@ function bodyCollide(g: Game, x: Scratch, b: Extract<Game['ball'], { mode: 'flig
   for (const p of g.players) {
     if (b.kind === 'pass' && (p.id === b.to || (g.t - (x.pass?.launchT ?? 0) < 0.15 && (p.id === b.from || p.guarding === b.from)))) continue
     if (p.id === g.inbound?.inbounder || g.t - (x.bodyHit.get(p.id) ?? -1) < 0.25 || ['shoot', 'layup', 'dunk'].includes(p.action.kind)) continue // a shooter's own ball (rim bounce) never tips off him
-    const hands = p.action.kind === 'contest'
-    const jumping = p.z > 0.05
-    const box = { pos: p.pos, z: p.z, heightFt: heightFt(p.info), r: bodyRadius(p.info) * TORSO, handR: hands ? 1.4 : bodyRadius(p.info) * TORSO, handTop: reachFt(p.info) + (jumping ? p.z : 0) }
-    if (!hitBody({ ...bp }, { ...b.vel }, box)) continue
-    // a pass that meets a torso gets a hand on it GLANCE_P of the time, decided once per defender per pass
-    const ps = x.pass
-    if (ps && b.kind === 'pass') {
-      if (ps.glanced.has(p.id)) continue
-      if (!g.rng.chance(GLANCE_P)) { ps.glanced.add(p.id); continue }
-    }
-    hitBody(bp, b.vel, box)
+    if (b.kind === 'pass' && bp.z < LEGS) continue
+    const box = bodyBox(p)
+    if (!hitBody(bp, b.vel, box)) continue
     x.bodyHit.set(p.id, g.t)
     g.lastTouch = p.team
     x.lastToucher = p.id
@@ -849,7 +868,7 @@ function tryGrab(g: Game, x: Scratch, b: Extract<Game['ball'], { mode: 'flight' 
     && bp.z <= reachFt(p.info) + (p.action.kind === 'rebound' ? p.action.jumpHeight : 0)
     && (b.vel.z < 0 || bp.z < 8))
   if (!cands.length) return
-  const { p } = cands[g.rng.weighted(cands.map(c => ({ w: c.p.info.r.rebound ** 2 / (0.5 + c.d) * (c.p.action.kind === 'boxOut' ? 1.4 : 1) })))]
+  const { p } = cands[g.rng.weighted(cands.map(c => ({ w: c.p.info.r.rebound ** 2 / (0.5 + c.d) * (c.p.team === g.possession ? (x.looseFromShot ? OFF_BOARD : OFF_LOOSE) : 1) })))]
   if (outOnTouch(g, p)) { touchOut(g, x, b, p); return }
   const prevToucher = x.lastToucher
   setHeld(g, p)

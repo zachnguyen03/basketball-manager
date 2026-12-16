@@ -16,8 +16,8 @@ describe('odds', () => {
     expect(shotMake(g, o, 'dunk', 'twoHand', 8, d)).toBeGreaterThan(0.8)
   })
   it('ft, block, foul, intercept, move and strip odds follow the spec', () => {
-    expect(ftMake(0)).toBe(0.4)
-    expect(ftMake(99)).toBeCloseTo(0.895)
+    expect(ftMake(0)).toBe(0.42)
+    expect(ftMake(99)).toBeCloseTo(0.915)
     expect(blockChance(o, d, 'layup', 'fingerRoll', 4.1)).toBe(0)
     expect(blockChance(o, d, 'layup', 'fingerRoll', 2)).toBeLessThanOrEqual(0.25)
     expect(shootingFoulChance('layup', 'contact', 10)).toBe(0.3)

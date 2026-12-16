@@ -95,6 +95,10 @@ moment (jumper release, dunk contact, inbound), find its tick in the browser (e.
    animation + IK. In flight the ball leaves from the real hand and blends into the engine trajectory over
    ~0.1 s, so release and catch never pop.
 
+9. **Physical contacts**: bodies have radii and mass (a set defender is x2.5) and push apart in `resolveContacts`; the ball deflects off torsos
+   and contesting hands. The offense is lane-aware: it picks chest / bounce-under / overhead / lob by simulating the pass path, holds the
+   ball if a body steps into the lane during the wind-up, and handlers steer around blockers (`steerAround`).
+
 ## Rig conventions (`src/renderer/player/rig.ts`)
 
 `buildRig(info, {primary, secondary}) → { root, bones, sockets: {L, R}, H, dispose() }`. Units feet; H = heightIn/12;

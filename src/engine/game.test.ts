@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import { SAMPLE_TEAMS } from '../data/sampleTeams'
-import { GLANCE_P, createGame, foul, setTarget, startPass, startShot, step, turnover } from './game'
+import { createGame, foul, setTarget, startPass, startShot, step, turnover } from './game'
 import { attackSide, fromUV } from './court'
 import type { Game, GameEvent } from './types'
 
@@ -174,7 +174,7 @@ describe('shots', () => {
 describe('free throws', () => {
   it('a shooting foul runs the free-throw phase then resumes play', () => {
     const g = mk(3)
-    for (let i = 0; i < 2000 && g.phase !== 'live'; i++) step(g) // into live play
+    for (let i = 0; i < 600; i++) step(g) // into live play
     expect(g.phase).toBe('live')
     const victim = g.players[0], fouler = g.players[5]
     foul(g, fouler, victim, true)
@@ -300,7 +300,7 @@ describe('ball-to-body collision', () => {
   // passer (0,0) -> receiver (20,0); defender at `dx` (or nobody near the path when null); everyone pinned
   const lane = (variant: 'chest' | 'lob', dx: number | null) => {
     const g = live(3), t = g.possession
-    g.rng.chance = p => p === GLANCE_P // GLANCE_P: every torso contact is a hand on the ball; no other roll (steal) fires
+    g.rng.chance = () => false // no steal roll fires: only the torso can touch the ball
     const from = g.players[t * 5], to = g.players[t * 5 + 1], d = g.players[(1 - t) * 5]
     const pin = (p: Game['players'][number], x: number, y: number) => { p.pos = { x, y }; p.vel = { x: 0, y: 0 }; p.guarding = null }
     const place = () => {
@@ -340,6 +340,13 @@ describe('ball-to-body collision', () => {
     const { ev } = lane('chest', 20) // defender on top of the receiver
     expect(ev.some(e => e.type === 'catch')).toBe(true)
     expect(ev.some(e => e.type === 'deflection')).toBe(false)
+  })
+
+  it('the AI throws around bodies: few passes meet a torso, none are glanced through', () => {
+    let passes = 0, defl = 0
+    for (const s of SEEDS.slice(0, 4)) for (const e of run(mk(s))) { if (e.type === 'pass') passes++; if (e.type === 'deflection' && e.text.endsWith('deflects the pass')) defl++ }
+    expect(passes).toBeGreaterThan(100)
+    expect(defl / passes).toBeLessThan(0.08)
   })
 
   it('PBP text is exactly "<Name> deflects the pass" / "<Name> tips the loose ball"', () => {

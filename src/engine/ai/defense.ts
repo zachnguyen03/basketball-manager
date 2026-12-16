@@ -116,7 +116,7 @@ export function defenseThink(g: Game): void {
     st.shotBall = b
     for (const p of def) {
       const m = pl(g, p.guarding)
-      if (!m || !free(p) || dist(m.pos, R) > 12) continue
+      if (!m || !free(p) || dist(m.pos, R) > 10) continue
       startBoxOut(g, p, 2)
       st.box.add(p.id)
     }
