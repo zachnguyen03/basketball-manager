@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { SAMPLE_TEAMS } from '../data/sampleTeams'
 import { createGame, foul, setTarget, step } from './game'
-import { bodyRadius, movePlayer } from './movement'
+import { bodyRadius, movePlayer, resolveContacts, steerAround } from './movement'
 import { DT } from './game'
 import type { Game } from './types'
 
@@ -37,6 +37,19 @@ describe('contacts', () => {
       expect(drv.pos.x < def.pos.x || Math.abs(drv.pos.y - def.pos.y) >= rr - 0.1).toBe(true)
       expect(dist(drv, def)).toBeGreaterThanOrEqual(rr - 0.1)
     }
+    expect(dist(drv, def)).toBeLessThan(rr + 0.3) // the driver got there...
+    expect(Math.hypot(drv.vel.x, drv.vel.y)).toBeLessThan(1) // ...and is stopped against him
+    expect(def.pos.x).toBeGreaterThan(9.5) // the set defender was not shoved aside
+  })
+
+  it('a handler steers around a body in his path instead of stalling on it', () => {
+    const g = live(); const [drv, def] = isolate(g, [0, 5])
+    drv.pos = { x: 0, y: 0 }; def.pos = { x: 10, y: 0 }
+    for (let i = 0; i < 180; i++) {
+      setTarget(drv, steerAround(g, drv, { x: 20, y: 0 }), 1); setTarget(def, { x: 10, y: 0 }, 1)
+      step(g)
+    }
+    expect(drv.pos.x).toBeGreaterThan(18)
   })
 
   it('free-throw line-up stays stable', () => {
@@ -58,7 +71,7 @@ describe('contacts', () => {
     p.pos = { x: 0, y: 26.5 }; p.target = { x: 0, y: 0 }; p.urgency = 0
     for (let i = 0; i < 10; i++) {
       const y0 = p.pos.y
-      movePlayer(p, g, DT)
+      movePlayer(p, g, DT); resolveContacts(g, DT)
       expect(y0 - p.pos.y).toBeLessThanOrEqual(0.15)
       expect(y0 - p.pos.y).toBeGreaterThan(0)
     }

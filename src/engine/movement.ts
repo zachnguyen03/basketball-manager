@@ -1,4 +1,5 @@
 import type { Game, PlayerInfo, PlayerState } from './types'
+import type { Vec2 } from './vec'
 import { add, angleDiff, angleOf, clamp, len, norm, scale, sub } from './vec'
 
 const LATERAL_CAP = 13, LATERAL_ANGLE = Math.PI / 3, TURN_RATE = 8
@@ -35,8 +36,6 @@ export function movePlayer(p: PlayerState, g: Game, dt: number): void {
   const wantFace = p.faceTo ? angleOf(sub(p.faceTo, p.pos)) : speed > 2 ? angleOf(p.vel) : null
   if (wantFace !== null) p.facing += clamp(angleDiff(wantFace, p.facing), -TURN_RATE * dt, TURN_RATE * dt)
 
-  clampCourt(p, g, dt)
-
   const a = p.action, jump = a.keys.jump, land = a.keys.land
   if (a.jumpHeight > 0 && jump !== undefined && land !== undefined && g.t >= jump && g.t <= land) {
     const s = (g.t - jump) / (land - jump)
@@ -47,9 +46,33 @@ export function movePlayer(p: PlayerState, g: Game, dt: number): void {
 const mass = (p: PlayerState, g: Game): number =>
   p.info.weightLb * (0.75 + p.info.r.strength / 200) * (len(p.vel) < 3 && p.beatenUntil <= g.t ? 2.5 : 1)
 
+/** Waypoint for a mover heading to `goal`: if a body within 6 ft ahead blocks the straight line, aim r_i + r_j + 1 ft to the side with more space. */
+export function steerAround(g: Game, p: PlayerState, goal: Vec2): Vec2 {
+  const to = sub(goal, p.pos), L = len(to)
+  if (L < 1e-6) return goal
+  const dir = scale(to, 1 / L), side = { x: -dir.y, y: dir.x }
+  let blk: PlayerState | null = null, bp = 0
+  for (const o of g.players) {
+    if (o === p || o.id === g.inbound?.inbounder) continue
+    const w = sub(o.pos, p.pos), proj = w.x * dir.x + w.y * dir.y, lat = Math.abs(w.x * dir.y - w.y * dir.x), r = bodyRadius(p.info) + bodyRadius(o.info)
+    if (proj <= 0 || proj > Math.min(L, 6) || lat >= r + 1 || len(sub(goal, o.pos)) < r + 1.5) continue
+    if (!blk || proj < bp) { blk = o; bp = proj }
+  }
+  if (!blk) return goal
+  const off = bodyRadius(p.info) + bodyRadius(blk.info) + 1
+  const wp = (s: number): Vec2 => add(add(blk!.pos, scale(side, s * off)), scale(dir, 1))
+  const score = (s: number): number => {
+    const c = wp(s)
+    if (Math.abs(c.x) > CLAMP_X || Math.abs(c.y) > CLAMP_Y) return -99
+    const cross = (blk!.pos.x - p.pos.x) * dir.y - (blk!.pos.y - p.pos.y) * dir.x // > 0: blocker sits right of the line, so s=1 (left) passes on the open side
+    return Math.min(...g.players.filter(o => o !== p && o !== blk).map(o => len(sub(o.pos, c)))) + (s * cross > 0 ? 0.5 : 0)
+  }
+  return wp(score(1) >= score(-1) ? 1 : -1)
+}
+
 /** Body contact: 3 passes over all pairs, push apart to r_i + r_j split inversely by mass, kill approach velocity. */
 export function resolveContacts(g: Game, dt = 1 / 60): void {
-  const P = g.players, ib = g.inbound?.inbounder
+  const P = g.players, ib = g.inbound?.inbounder, M = P.map(p => mass(p, g))
   for (let pass = 0; pass < 3; pass++) {
     for (let i = 0; i < P.length; i++) for (let j = i + 1; j < P.length; j++) {
       const a = P[i], b = P[j]
@@ -57,7 +80,7 @@ export function resolveContacts(g: Game, dt = 1 / 60): void {
       const sep = sub(b.pos, a.pos), sl = len(sep), min = bodyRadius(a.info) + bodyRadius(b.info)
       if (sl >= min) continue
       const n = sl < 1e-6 ? { x: 1, y: 0 } : scale(sep, 1 / sl)
-      const ma = mass(a, g), mb = mass(b, g), pen = min - sl
+      const ma = M[i], mb = M[j], pen = min - sl
       a.pos = sub(a.pos, scale(n, (pen * mb) / (ma + mb)))
       b.pos = add(b.pos, scale(n, (pen * ma) / (ma + mb)))
       const va = a.vel.x * n.x + a.vel.y * n.y, vb = b.vel.x * n.x + b.vel.y * n.y
