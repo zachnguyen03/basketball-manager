@@ -61,6 +61,13 @@ describe('solveShot', () => {
       const g = solveShot({ x: 39, y: 4, z: 10 }, 1, true, rng, { angleDeg: 60, glass: true })
       expect(g.sim.scored).toBe(true)
       expect(simulateFlight({ x: 39, y: 4, z: 10 }, g.vel).scored).toBe(true)
+      // live replay at the engine tick must agree with the solver's verification
+      const live = (from: Vec3, vel: Vec3) => run({ ...from }, { ...vel }, 4).state.scored
+      const a = solveShot({ x: 20, y: 5, z: 9 }, 1, true, rng, { angleDeg: 52, glass: false })
+      const b = solveShot({ x: 20, y: 5, z: 9 }, 1, false, rng, { angleDeg: 52, glass: false })
+      expect(live({ x: 20, y: 5, z: 9 }, a.vel)).toBe(true)
+      expect(live({ x: 20, y: 5, z: 9 }, b.vel)).toBe(false)
+      expect(live({ x: 39, y: 4, z: 10 }, g.vel)).toBe(true)
     })
   }
 })

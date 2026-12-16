@@ -86,7 +86,7 @@ export function stepBall(pos: Vec3, vel: Vec3, dt: number, state: BallState): Fl
 export interface FlightResult { events: (FlightEvent & { t: number })[]; scored: boolean; firstFloor: Vec3 | null }
 
 /** Predict a flight on copies of pos/vel; stops at the first floor contact. */
-export function simulateFlight(pos: Vec3, vel: Vec3, maxT = 4, dt = 1 / 240): FlightResult {
+export function simulateFlight(pos: Vec3, vel: Vec3, maxT = 4, dt = 1 / 60): FlightResult {
   const p = { ...pos }, v = { ...vel }, state: BallState = { scored: false }
   const events: FlightResult['events'] = []
   let firstFloor: Vec3 | null = null
