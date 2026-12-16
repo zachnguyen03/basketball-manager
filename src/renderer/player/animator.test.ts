@@ -80,7 +80,7 @@ describe('Animator', () => {
   })
 
   it('time-warps a one-shot so its release marker lands on the engine release tick (scale clamped to .5..2)', () => {
-    // pullup markers: jump .32, release .64, land .98. Only `release` is scheduled, so it is the next marker from t = 0.
+    // pullup markers (TIMING × .9): jump .288, release .576, land .882. Only `release` is scheduled, so it is the next marker from t = 0.
     const clipT = (release: number, until: number) => {
       const { an } = setup()
       const act: Action = { ...NONE, kind: 'shoot', variant: 'pullup', start: 0, end: 1.05, keys: { release }, jumpHeight: 1 }
@@ -88,9 +88,9 @@ describe('Animator', () => {
       for (let i = 0; i < Math.round(until * 60); i++, now += 1 / 60) an.update(inp({ action: act, now }))
       return (an as unknown as { shots: { t: number }[] }).shots[0].t
     }
-    expect(clipT(0.64, 0.64)).toBeCloseTo(0.64, 1)
-    expect(clipT(0.9, 0.9)).toBeCloseTo(0.64, 1) // late release: slowed to .71x
-    expect(clipT(0.4, 0.4)).toBeCloseTo(0.64, 1) // early release: sped to 1.6x
+    expect(clipT(0.576, 0.576)).toBeCloseTo(0.576, 1)
+    expect(clipT(0.81, 0.81)).toBeCloseTo(0.576, 1) // late release: slowed to .71x
+    expect(clipT(0.36, 0.36)).toBeCloseTo(0.576, 1) // early release: sped to 1.6x
     expect(clipT(0.2, 0.2)).toBeCloseTo(0.4, 1) // wanted 3.2x, clamped to 2x
     expect(clipT(1.4, 1.0)).toBeCloseTo(0.5, 1) // wanted .46x, clamped to .5x
   })

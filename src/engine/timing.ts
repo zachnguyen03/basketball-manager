@@ -2,16 +2,23 @@ import type { PlayerInfo, Ratings } from './types'
 
 export interface Timing { dur: number; gather?: number; jump?: number; release?: number; contact?: number; land?: number; handSwap?: number; arrive?: number; jumpFrac?: number }
 
+/** Jump shots and free throws run 10% quicker; jumpFrac is a fraction, not a time. */
+const scale09 = (t: Timing): Timing => {
+  const o: Timing = { ...t }
+  for (const k of ['dur', 'gather', 'jump', 'release', 'land'] as const) if (o[k] !== undefined) o[k] = o[k]! * 0.9
+  return o
+}
+
 /** Offsets in seconds from action start. Shared by engine and renderer clip markers. */
 export const TIMING: Record<string, Timing> = {
   // shots
-  set: { dur: 1.0, gather: 0, jump: 0.3, release: 0.62, land: 0.95, jumpFrac: 0.45 },
-  pullup: { dur: 1.05, gather: 0, jump: 0.32, release: 0.64, land: 0.98, jumpFrac: 0.55 },
-  stepback: { dur: 1.05, gather: 0, jump: 0.32, release: 0.64, land: 0.98, jumpFrac: 0.55 },
-  fadeaway: { dur: 1.15, gather: 0, jump: 0.35, release: 0.72, land: 1.08, jumpFrac: 0.55 },
-  floater: { dur: 0.85, gather: 0, jump: 0.22, release: 0.48, land: 0.78, jumpFrac: 0.6 },
-  hook: { dur: 0.95, gather: 0, jump: 0.28, release: 0.58, land: 0.9, jumpFrac: 0.5 },
-  ft: { dur: 1.6, gather: 0, jump: 0.95, release: 1.15, land: 1.45, jumpFrac: 0.12 },
+  set: scale09({ dur: 1.0, gather: 0, jump: 0.3, release: 0.62, land: 0.95, jumpFrac: 0.45 }),
+  pullup: scale09({ dur: 1.05, gather: 0, jump: 0.32, release: 0.64, land: 0.98, jumpFrac: 0.55 }),
+  stepback: scale09({ dur: 1.05, gather: 0, jump: 0.32, release: 0.64, land: 0.98, jumpFrac: 0.55 }),
+  fadeaway: scale09({ dur: 1.15, gather: 0, jump: 0.35, release: 0.72, land: 1.08, jumpFrac: 0.55 }),
+  floater: scale09({ dur: 0.85, gather: 0, jump: 0.22, release: 0.48, land: 0.78, jumpFrac: 0.6 }),
+  hook: scale09({ dur: 0.95, gather: 0, jump: 0.28, release: 0.58, land: 0.9, jumpFrac: 0.5 }),
+  ft: scale09({ dur: 1.6, gather: 0, jump: 0.95, release: 1.15, land: 1.45, jumpFrac: 0.12 }),
   // layups
   fingerRoll: { dur: 1.0, gather: 0, jump: 0.42, release: 0.72, land: 0.98, jumpFrac: 0.8 },
   euro: { dur: 1.25, gather: 0, jump: 0.7, release: 0.98, land: 1.22, jumpFrac: 0.75 },
