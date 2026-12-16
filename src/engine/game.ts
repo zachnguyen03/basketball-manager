@@ -33,6 +33,9 @@ interface Scratch {
   deadVel: Vec3 | null       // velocity of a dead ball falling to the floor
   pass: PassState | null
   lastToucher: string
+  screened: Set<string>      // `${screenerId}:${actionStart}` already applied
+  moveRolled: WeakSet<Action> // dribble moves whose outcome was rolled
+  burst: { id: string; until: number } | null // handler urgency 1.1 after a won move
 }
 const scratch = new WeakMap<Game, Scratch>()
 const sx = (g: Game): Scratch => scratch.get(g)!
@@ -121,6 +124,7 @@ export function createGame(cfg: GameConfig): Game {
   scratch.set(g, {
     flight: { scored: false }, jumpWinner: 0, clockInbound: false, willScore: false, looseFromShot: false,
     shotLaunched: false, ftOpen: false, foulShots: 0, shotDesc: '', deadVel: null, pass: null, lastToucher: players[0].id,
+    screened: new Set(), moveRolled: new WeakSet(), burst: null,
   })
   return g
 }
@@ -141,6 +145,8 @@ export function step(g: Game): GameEvent[] {
   if (g.phase === 'live' || g.phase === 'inbound') {
     if (g.tick % 6 === OFFENSE_TICK) offenseThink(g)
     if (g.tick % 6 === DEFENSE_TICK) defenseThink(g)
+    applyScreens(g, x)
+    if (x.burst && g.t < x.burst.until) pl(g, x.burst.id).urgency = 1.1
   }
   for (const p of g.players) movePlayer(p, g, DT)
   updateActions(g)
@@ -222,7 +228,7 @@ function runPhase(g: Game, x: Scratch): void {
       break
     case 'inbound': {
       const ib = g.inbound!, p = pl(g, ib.inbounder)
-      if (g.t >= ib.readyAt && !x.pass && p.action.kind === 'none' && g.ball.mode === 'held') {
+      if (g.t >= ib.readyAt + 0.25 && !x.pass && p.action.kind === 'none' && g.ball.mode === 'held') {
         const mates = teammates(g, p)
         startPass(g, p, mates.reduce((a, b) => (dist(b.pos, p.pos) < dist(a.pos, p.pos) ? b : a)), 'chest')
       }
@@ -437,10 +443,51 @@ export function turnover(g: Game, p: PlayerState, kind: string, stealer?: Player
   queueInbound(g, x, other, at, 1.0)
 }
 
+/** On-ball defender of `h`: the opponent guarding them, else the closest opponent. */
+export function onBall(g: Game, h: PlayerState): PlayerState {
+  const opp = opponents(g, h)
+  return opp.find(o => o.guarding === h.id) ?? opp.reduce((a, b) => (dist(b.pos, h.pos) < dist(a.pos, h.pos) ? b : a))
+}
+
+/** Screen mechanic: the handler's defender meeting a teammate's active screen is screened once per screen. */
+function applyScreens(g: Game, x: Scratch): void {
+  const h = holder(g)
+  if (!h) return
+  const def = onBall(g, h)
+  for (const s of teammates(g, h)) {
+    const key = `${s.id}:${s.action.start}`
+    if (s.action.kind !== 'screen' || dist(s.pos, def.pos) > 2.2 || x.screened.has(key)) continue
+    x.screened.add(key)
+    if (g.cfg.scheme[def.team] === 'switch') {
+      const sd = opponents(g, h).find(o => o.guarding === s.id)
+      if (sd) { sd.guarding = h.id; def.guarding = s.id }
+    } else def.beatenUntil = g.t + 0.5 + (s.info.r.strength - def.info.r.strength) / 200
+  }
+}
+
+/** Roll a dribble move's outcome once (at handSwap, or at the end for no-swap moves). */
+function resolveMove(g: Game, x: Scratch, h: PlayerState): void {
+  const d = onBall(g, h)
+  if (g.rng.chance(odds.moveSuccess(h, d, h.action.variant))) {
+    d.beatenUntil = g.t + 0.6
+    begin(g, d, 'stumble', '', 'stumble')
+    x.burst = { id: h.id, until: g.t + 0.6 }
+  } else if (g.rng.chance(odds.stripChance(d, h))) turnover(g, h, 'steal', d)
+}
+
 function updateActions(g: Game): void {
+  const x = sx(g)
   for (const p of g.players) {
     const a = p.action
     if (a.kind === 'none') continue
+    if (a.kind === 'dribbleMove') {
+      if (a.variant === 'stepback') { // 3 ft away from the hoop over the move
+        const away = norm({ x: p.pos.x - attackHoop(g, p.team).x, y: p.pos.y - attackHoop(g, p.team).y })
+        p.pos = { x: p.pos.x + away.x * 6 * DT, y: p.pos.y + away.y * 6 * DT }
+      }
+      const holding = (g.ball.mode === 'held' || g.ball.mode === 'dribble') && g.ball.holder === p.id
+      if (holding && !x.moveRolled.has(a) && g.t >= (a.keys.handSwap ?? a.end)) { x.moveRolled.add(a); resolveMove(g, x, p) }
+    }
     if (a.kind === 'dribbleMove' && a.keys.handSwap !== undefined && g.t >= a.keys.handSwap
       && (g.ball.mode === 'held' || g.ball.mode === 'dribble') && g.ball.holder === p.id) g.ball.hand = a.hand
     if (g.t >= a.end) p.action = noAction(g.ball.mode === 'held' || g.ball.mode === 'dribble' ? (g.ball.holder === p.id ? g.ball.hand : a.hand) : a.hand)
@@ -643,7 +690,7 @@ function updateFlight(g: Game, x: Scratch): void {
     const ft = g.phase === 'freethrow'
     if (ev.type === 'make') {
       if (b.kind === 'pass') continue
-      if (!b.touchedRim) emit(g, 'swish', 'Swish', undefined, ev.side)
+      if (!b.touchedRim && g.pendingShot?.kind !== 'dunk') emit(g, 'swish', 'Swish', undefined, ev.side)
       onMake(g, x, b, ev.side!)
     } else if (ev.type === 'rim' || ev.type === 'board') {
       emit(g, ev.type, ev.type === 'rim' ? 'Off the rim' : 'Off the backboard', undefined, ev.side)
@@ -686,6 +733,7 @@ function passChecks(g: Game, x: Scratch, b: Extract<Game['ball'], { mode: 'fligh
     x.pass = null
     emit(g, 'catch', `${to.info.name} catches the pass`, to)
     if (g.phase === 'inbound') { g.phase = 'live'; g.inbound = null }
+    if (ps.alleyOop) startShot(g, to, 'dunk', 'alleyOop')
   } else if (g.t > b.arriveAt + 0.35) {
     b.kind = 'loose'
     x.pass = null
