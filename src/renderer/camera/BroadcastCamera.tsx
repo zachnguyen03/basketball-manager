@@ -1,4 +1,4 @@
-import { useRef, type ComponentRef } from 'react'
+import { useEffect, useRef, type ComponentRef } from 'react'
 import * as THREE from 'three'
 import { useFrame, useThree } from '@react-three/fiber'
 import { OrbitControls } from '@react-three/drei'
@@ -42,6 +42,13 @@ export function BroadcastCamera({ mode }: { mode: CamMode }) {
   }).current
   const tp = useRef(new THREE.Vector3()).current
   const tl = useRef(new THREE.Vector3()).current
+
+  // Entering free mode: aim OrbitControls at the current look target before its first update, so the view doesn't snap.
+  useEffect(() => {
+    if (mode !== 'free' || !controls.current) return
+    controls.current.target.copy(sim.look)
+    controls.current.update()
+  }, [mode, sim])
 
   useFrame((_, rawDt) => {
     const dt = Math.min(rawDt, 0.05)
