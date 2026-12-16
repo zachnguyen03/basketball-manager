@@ -31,7 +31,7 @@ export interface Game {
   possession:TeamIdx; score:[number,number]; teamFouls:[number,number];
   players:PlayerState[] /*0-4 team0, 5-9 team1*/; ball:BallState; ballPos:Vec3;
   box:Record<string,BoxLine>; play:{ type:PlayType; startedAt:number; step:number; data:Record<string,unknown> } | null;
-  forcedPlay:PlayType|null; lastPass:{ from:string; to:string; t:number }|null; pendingShot:PendingShot|null;
+  forcedPlay:PlayType|null; lastPass:{ from:string; to:string; t:number}|null; pendingShot:PendingShot|null;
   ft:{ shooter:string; total:number; done:number; side:Side }|null;
   inbound:{ team:TeamIdx; spot:Vec2; inbounder:string; readyAt:number }|null;
   reboundSpot:Vec2|null; transitionUntil:number; lastTouch:TeamIdx; events:GameEvent[];

@@ -59,13 +59,13 @@ function passRisk(g: Game, from: PlayerState, to: Vec2, variant: PassVariant): n
   return 1 - keep
 }
 /** Whether a pass of `variant` released now meets a body (anyone but the receiver; margin covers drift): the same geometry the engine's deflections use. */
-export function laneBlocked(g: Game, from: PlayerState, to: PlayerState, variant: PassVariant, windup = 0.35): boolean {
+export function laneBlocked(g: Game, from: PlayerState, to: PlayerState, variant: PassVariant, windup = 0.35, extra = 0): boolean {
   const start = { x: from.pos.x, y: from.pos.y, z: heightFt(from.info) * 0.55 }, path = passPath(start, to, variant), end = path[path.length - 1]
   return g.players.some(o => o !== from && o !== to && path.some(q => {
-    if (q.z < 1.1 || (q.t < 0.15 && o.guarding === from.id) || Math.hypot(q.x - end.x, q.y - end.y, q.z - end.z) < 3.5) return false
-    const t = Math.min(q.t + windup, 1) // bodies drift during the wind-up (none left at release) and the flight; a defender also closes out on the catch point at ~18 ft/s
-    const hit = (pos: Vec2): boolean => hitBody({ x: q.x, y: q.y, z: q.z }, { x: 0, y: 0, z: 0 }, bodyBox({ ...o, pos }, variant === 'lob' || variant === 'overhead' ? 1.2 : 0.8))
-    const gap = dist(o.pos, end), k = o.team === from.team ? 0 : Math.min(1, 18 * t / Math.max(gap, 1e-6))
+    if ((variant === 'bounce' && q.z < 1.1) || (q.t < 0.15 && o.guarding === from.id) || Math.hypot(q.x - end.x, q.y - end.y, q.z - end.z) < 2.5) return false
+    const t = Math.min(q.t + windup, 1) // bodies drift during the wind-up (none left at release) and the flight; the receiver's defender also closes out on the catch point at ~18 ft/s
+    const hit = (pos: Vec2): boolean => hitBody({ x: q.x, y: q.y, z: q.z }, { x: 0, y: 0, z: 0 }, bodyBox({ ...o, pos }, variant === 'lob' || variant === 'overhead' ? 1.5 + extra : 0.9 + extra))
+    const gap = dist(o.pos, end), k = o.guarding !== to.id ? 0 : Math.min(1, 18 * t / Math.max(gap, 1e-6))
     return hit({ x: o.pos.x + o.vel.x * t, y: o.pos.y + o.vel.y * t }) || (k > 0 && hit({ x: o.pos.x + (end.x - o.pos.x) * k, y: o.pos.y + (end.y - o.pos.y) * k }))
   }))
 }
@@ -244,7 +244,7 @@ function chooseShot(g: Game, h: PlayerState, side: Side): Shot {
 }
 
 /** Value cost of an arc pass: slower, and a lane that needs one is a contested one. */
-const ARC_COST: Partial<Record<PassVariant, number>> = { overhead: 0.02, lob: 0.04 }
+const ARC_COST: Partial<Record<PassVariant, number>> = { overhead: 0.1, lob: 0.2 }
 
 function passOptions(g: Game, h: PlayerState, side: Side): PassOpt[] {
   const rim = attackHoop(g, h.team)
@@ -327,7 +327,7 @@ function decide(g: Game, h: PlayerState, side: Side): void {
     D.nextRev = g.t + g.rng.range(2, 3)
     if (rev) return doPass(g, h, rev)
   }
-  let probe = 1.04 * sc / 24
+  let probe = 0.9 * sc / 24
   if (type === 'iso' && D.iso === h.id && g.t - (D.caughtAt ?? g.t) < 4) probe += 0.2
   if (type === 'pnr' && (D.stage ?? 0) < 3) probe += 0.3
   const vals = [probe, shootV, driveV, ...passes.map(o => {
@@ -434,7 +434,7 @@ function managePlay(g: Game, h: PlayerState, side: Side): void {
 function crash(g: Game, team: number, side: Side): void {
   const at = looseSpot(g), plan: Plan = new Map()
   const mates = g.players.filter(p => p.team === team && p.action.kind === 'none')
-  const crashers = mates.filter(p => p.info.pos === 'SF' || isBig(p)).sort((a, b) => b.info.r.rebound - a.info.r.rebound).slice(0, 3)
+  const crashers = mates.filter(p => p.info.pos === 'SF' || isBig(p)).sort((a, b) => b.info.r.rebound - a.info.r.rebound).slice(0, 4)
   const rest = mates.filter(p => !crashers.includes(p)), safety = best(rest, p => p.info.r.handle)
   for (const p of crashers) put(plan, p, { x: at.x, y: at.y }, 1, 'rebounder')
   if (safety) put(plan, safety, spot(side, 'top'), 1, 'safety')

@@ -4,7 +4,6 @@ import { clamp, dist } from './vec'
 import { reachFt } from './timing'
 
 type ShotKind = 'shoot' | 'layup' | 'dunk'
-const FLOW = 0.038
 const atRim = (kind: ShotKind): boolean => kind !== 'shoot'
 
 /** Make probability of a shot taken from the shooter's current position. `defender` is the closest opponent. */
@@ -28,11 +27,10 @@ export function shotMake(g: Game, p: PlayerState, kind: ShotKind, variant: strin
   pr += eff < 2 ? (atRim(kind) ? -0.12 : -0.14) : eff < 4 ? -0.05 : eff < 6 ? -0.02 : eff <= 10 ? 0 : 0.04
   pr += ({ pullup: -0.025, stepback: -0.035, fadeaway: -0.04, set: 0.015, euro: -0.01, reverse: -0.02 } as Record<string, number>)[variant] ?? 0
   if (kind === 'layup' && variant === 'contact') pr -= 0.06
-  if (!heave) pr += FLOW + (three && kind === 'shoot' ? 0.012 : 0) // calibration: shots now come later and tighter than with ghost bodies
   return clamp(pr, 0.02, 0.97)
 }
 
-export const ftMake = (ft: number): number => clamp(0.42 + 0.005 * ft, 0.42, 0.95)
+export const ftMake = (ft: number): number => clamp(0.4 + 0.005 * ft, 0.4, 0.95)
 
 /** `d` = 2D distance shooter→defender. */
 export function blockChance(shooter: PlayerState, def: PlayerState, kind: ShotKind, variant: string, d: number): number {

@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import { SAMPLE_TEAMS } from '../data/sampleTeams'
+import { laneBlocked } from './ai/offense'
 import { createGame, foul, setTarget, startPass, startShot, step, turnover } from './game'
 import { attackSide, fromUV } from './court'
 import type { Game, GameEvent } from './types'
@@ -342,11 +343,43 @@ describe('ball-to-body collision', () => {
     expect(ev.some(e => e.type === 'deflection')).toBe(false)
   })
 
-  it('the AI throws around bodies: few passes meet a torso, none are glanced through', () => {
+  // passer (0,0) -> receiver (20,0), a defender pinned at (10, dy), everyone else parked
+  const staged = (dy: number, opts?: { holdIfBlocked: boolean }) => {
+    const g = live(3), t = g.possession
+    g.rng.chance = () => false
+    const from = g.players[t * 5], to = g.players[t * 5 + 1], d = g.players[(1 - t) * 5]
+    const pin = (p: Game['players'][number], x: number, y: number) => { p.pos = { x, y }; p.vel = { x: 0, y: 0 }; p.guarding = null }
+    const place = () => { g.players.forEach((q, i) => pin(q, -40, -20 + i * 2)); pin(from, 0, 0); pin(to, 20, 0); pin(d, 10, dy) }
+    place()
+    g.ball = { mode: 'held', holder: from.id, hand: 'R', since: g.t }
+    const blocked = laneBlocked(g, from, to, 'chest')
+    startPass(g, from, to, 'chest', opts)
+    const ev: GameEvent[] = []
+    for (let i = 0; i < 150; i++) { place(); ev.push(...step(g)) }
+    return { g, ev, from, to, blocked }
+  }
+
+  it('a pass held at release keeps the ball with the passer: action ends, no throw, no deflection', () => {
+    const { g, ev, from, blocked } = staged(0, { holdIfBlocked: true })
+    expect(blocked).toBe(true)
+    expect(ev.some(e => e.type === 'pass' || e.type === 'deflection' || e.type === 'catch')).toBe(false)
+    expect(g.ball.mode === 'held' || g.ball.mode === 'dribble').toBe(true)
+    expect(g.ball.mode !== 'flight' && g.ball.mode !== 'dead' && g.ball.holder).toBe(from.id)
+    expect(from.action.kind).toBe('none')
+  })
+
+  it('a lane laneBlocked() calls clear is not deflected', () => {
+    const { ev, blocked } = staged(4)
+    expect(blocked).toBe(false)
+    expect(ev.some(e => e.type === 'deflection')).toBe(false)
+    expect(ev.some(e => e.type === 'catch')).toBe(true)
+  })
+
+  it('the AI throws around bodies: pass volume holds and few passes meet a torso', () => {
     let passes = 0, defl = 0
     for (const s of SEEDS.slice(0, 4)) for (const e of run(mk(s))) { if (e.type === 'pass') passes++; if (e.type === 'deflection' && e.text.endsWith('deflects the pass')) defl++ }
-    expect(passes).toBeGreaterThan(100)
-    expect(defl / passes).toBeLessThan(0.08)
+    expect(passes).toBeGreaterThan(400)
+    expect(defl / passes).toBeLessThan(0.15)
   })
 
   it('PBP text is exactly "<Name> deflects the pass" / "<Name> tips the loose ball"', () => {

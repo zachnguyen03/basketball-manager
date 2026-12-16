@@ -8,9 +8,10 @@ const CLAMP_X = 46.6, CLAMP_Y = 24.6, PULL_MIN = 8
 /** Body radius (ft) from BMI: 0.95 * sqrt(BMI/25), clamped to [0.9, 1.15]. */
 export const bodyRadius = (info: PlayerInfo): number => clamp(0.95 * Math.sqrt(((703 * info.weightLb) / (info.heightIn * info.heightIn)) / 25), 0.9, 1.15)
 
-/** Keep a non-inbounder inside the court limit; one already outside is pulled in at most max(speed, 8 ft/s)*dt per tick (no teleport). */
-function clampCourt(p: PlayerState, g: Game, dt: number): void {
+/** Keep a non-inbounder inside the court limit (hard for a player who started the tick in bounds); one already outside is pulled in at most max(speed, 8 ft/s)*dt per tick (no teleport). */
+function clampCourt(p: PlayerState, g: Game, dt: number, hard = false): void {
   if (g.inbound?.inbounder === p.id) return
+  if (hard) { p.pos.x = clamp(p.pos.x, -CLAMP_X, CLAMP_X); p.pos.y = clamp(p.pos.y, -CLAMP_Y, CLAMP_Y); return }
   const step = Math.max(len(p.vel), PULL_MIN) * dt
   p.pos.x = Math.sign(p.pos.x) * Math.max(Math.min(Math.abs(p.pos.x), CLAMP_X), Math.abs(p.pos.x) - step)
   p.pos.y = Math.sign(p.pos.y) * Math.max(Math.min(Math.abs(p.pos.y), CLAMP_Y), Math.abs(p.pos.y) - step)
@@ -67,11 +68,16 @@ export function steerAround(g: Game, p: PlayerState, goal: Vec2): Vec2 {
     const cross = (blk!.pos.x - p.pos.x) * dir.y - (blk!.pos.y - p.pos.y) * dir.x // > 0: blocker sits right of the line, so s=1 (left) passes on the open side
     return Math.min(...g.players.filter(o => o !== p && o !== blk).map(o => len(sub(o.pos, c)))) + (s * cross > 0 ? 0.5 : 0)
   }
-  return wp(score(1) >= score(-1) ? 1 : -1)
+  const prev = sides.get(p)
+  let pick = score(1) >= score(-1) ? 1 : -1
+  if (prev && prev.id === blk.id && prev.until > g.t && score(prev.s) > -99) pick = prev.s // keep the chosen side ~0.5 s
+  else sides.set(p, { s: pick, id: blk.id, until: g.t + 0.5 })
+  return wp(pick)
 }
+const sides = new WeakMap<PlayerState, { s: number; id: string; until: number }>()
 
 /** Body contact: 3 passes over all pairs, push apart to r_i + r_j split inversely by mass, kill approach velocity. */
-export function resolveContacts(g: Game, dt = 1 / 60): void {
+export function resolveContacts(g: Game, dt = 1 / 60, inBounds?: Set<string>): void {
   const P = g.players, ib = g.inbound?.inbounder, M = P.map(p => mass(p, g))
   for (let pass = 0; pass < 3; pass++) {
     for (let i = 0; i < P.length; i++) for (let j = i + 1; j < P.length; j++) {
@@ -88,5 +94,5 @@ export function resolveContacts(g: Game, dt = 1 / 60): void {
       if (vb < 0) b.vel = sub(b.vel, scale(n, vb))
     }
   }
-  for (const p of P) clampCourt(p, g, dt)
+  for (const p of P) clampCourt(p, g, dt, inBounds?.has(p.id))
 }

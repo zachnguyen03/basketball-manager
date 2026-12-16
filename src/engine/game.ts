@@ -17,10 +17,8 @@ import { laneBlocked, offenseThink } from './ai/offense'
 
 export const DT = 1 / 60
 const TORSO = 0.6 // ball-contact torso = bodyRadius x this (bodyRadius is the contact-spacing radius, arms included)
-const CATCH_R = 3.5 // inside this reach of the receiver the catch wins over a body hit
-const OFF_LOOSE = 1.6 // a deflected pass ricochets back toward its own team: its players get the ball more often
-const OFF_BOARD = 4 // offensive-rebound weight (bodies now box out for real; calibration)
-const LEGS = 1.1 // a pass below this height goes between the legs (a bounce pass under a body is clear)
+const CATCH_R = 2.5 // inside this reach of the receiver the catch wins over a body hit
+const LEGS = 1.1 // a bounce pass below this height goes between the legs
 const OFFENSE_TICK = 0, DEFENSE_TICK = 3 // tick % 6
 
 // ───────────────────────── scratch state (not part of the Game contract) ─────────────────────────
@@ -165,8 +163,9 @@ export function step(g: Game): GameEvent[] {
     applyScreens(g, x)
     if (x.burst && g.t < x.burst.until) pl(g, x.burst.id).urgency = 1.1
   }
+  const inBounds = new Set(g.players.filter(p => Math.abs(p.pos.x) <= 47 && Math.abs(p.pos.y) <= 25).map(p => p.id))
   for (const p of g.players) movePlayer(p, g, DT)
-  resolveContacts(g, DT)
+  resolveContacts(g, DT, inBounds)
   updateActions(g)
   updateBall(g, x)
   if (clockRan) for (const p of g.players) g.box[p.id].min += DT / 60
@@ -512,7 +511,7 @@ function updateActions(g: Game): void {
     if (a.kind === 'dribbleMove') {
       if (a.variant === 'stepback' && 6 * (g.t - a.start) <= 3) { // 6 ft/s away from the hoop, 3 ft in total
         const away = norm({ x: p.pos.x - attackHoop(g, p.team).x, y: p.pos.y - attackHoop(g, p.team).y })
-        p.pos = { x: clamp(p.pos.x + away.x * 6 * DT, -47.5, 47.5), y: clamp(p.pos.y + away.y * 6 * DT, -25.5, 25.5) }
+        p.pos = { x: clamp(p.pos.x + away.x * 6 * DT, -46.6, 46.6), y: clamp(p.pos.y + away.y * 6 * DT, -24.6, 24.6) }
       }
       const holding = (g.ball.mode === 'held' || g.ball.mode === 'dribble') && g.ball.holder === p.id
       if (holding && !x.moveRolled.has(a) && g.t >= (a.keys.handSwap ?? a.end)) { x.moveRolled.add(a); resolveMove(g, x, p) }
@@ -731,7 +730,7 @@ function onMake(g: Game, x: Scratch, b: Extract<Game['ball'], { mode: 'flight' }
   if (pts === 3) bx.tpm++
   g.pendingShot = null
   const lp = g.lastPass
-  const ast = lp && lp.to === sh.id && g.t - lp.t < 5.8 ? pl(g, lp.from) : null
+  const ast = lp && lp.to === sh.id && g.t - lp.t < 4.3 ? pl(g, lp.from) : null
   if (ast) g.box[ast.id].ast++
   emit(g, 'make', `${sh.info.name} makes ${x.shotDesc}${ast ? ` (${ast.info.name} assists)` : ''}`, sh, side)
   if (x.foulShots) startShootingFts(g, x, sh, 1) // and-1
@@ -788,7 +787,7 @@ function bodyCollide(g: Game, x: Scratch, b: Extract<Game['ball'], { mode: 'flig
   for (const p of g.players) {
     if (b.kind === 'pass' && (p.id === b.to || (g.t - (x.pass?.launchT ?? 0) < 0.15 && (p.id === b.from || p.guarding === b.from)))) continue
     if (p.id === g.inbound?.inbounder || g.t - (x.bodyHit.get(p.id) ?? -1) < 0.25 || ['shoot', 'layup', 'dunk'].includes(p.action.kind)) continue // a shooter's own ball (rim bounce) never tips off him
-    if (b.kind === 'pass' && bp.z < LEGS) continue
+    if (b.kind === 'pass' && x.pass?.variant === 'bounce' && bp.z < LEGS) continue
     const box = bodyBox(p)
     if (!hitBody(bp, b.vel, box)) continue
     x.bodyHit.set(p.id, g.t)
@@ -868,7 +867,7 @@ function tryGrab(g: Game, x: Scratch, b: Extract<Game['ball'], { mode: 'flight' 
     && bp.z <= reachFt(p.info) + (p.action.kind === 'rebound' ? p.action.jumpHeight : 0)
     && (b.vel.z < 0 || bp.z < 8))
   if (!cands.length) return
-  const { p } = cands[g.rng.weighted(cands.map(c => ({ w: c.p.info.r.rebound ** 2 / (0.5 + c.d) * (c.p.team === g.possession ? (x.looseFromShot ? OFF_BOARD : OFF_LOOSE) : 1) })))]
+  const { p } = cands[g.rng.weighted(cands.map(c => ({ w: c.p.info.r.rebound ** 2 / (0.5 + c.d) * (c.p.action.kind === 'boxOut' ? 1.4 : 1) })))]
   if (outOnTouch(g, p)) { touchOut(g, x, b, p); return }
   const prevToucher = x.lastToucher
   setHeld(g, p)
