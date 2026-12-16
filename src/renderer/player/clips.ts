@@ -16,6 +16,7 @@
 import * as THREE from 'three'
 import { BONES, LOWER, UPPER, type BoneName } from './rig'
 import { baseDefs } from './clipDefs/base'
+import { actionDefs, ACTION_HANDED } from './clipDefs/actions'
 
 export type Deg3 = [number, number, number]
 export type Pose = { [K in BoneName]?: Deg3 } & { hipsY?: number; hipsZ?: number }
@@ -30,9 +31,8 @@ export interface ClipDef {
 }
 export interface LibraryEntry { def: ClipDef; full: THREE.AnimationClip; lower: THREE.AnimationClip; upper: THREE.AnimationClip }
 
-export const HANDED = new Set(['dribbleR', 'slideL', 'closeout'])
-/** Task 12 appends its action def array here. */
-const DEF_SETS: ClipDef[][] = [baseDefs]
+export const HANDED = new Set(['dribbleR', 'slideL', 'closeout', ...ACTION_HANDED])
+const DEF_SETS: ClipDef[][] = [baseDefs, actionDefs]
 
 const FPS = 30
 const D2R = Math.PI / 180

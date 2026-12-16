@@ -117,10 +117,10 @@ export function buildRig(info: PlayerInfo, colors: { primary: string; secondary:
     capsule(leg, 0.6 * 0.235 * H, 0.046 * H * g, shorts) // shorts over the upper 60% of the thigh
     sphere(shin, 0.032 * H * g, skin)
     capsule(shin, 0.232 * H, 0.03 * H * g, skin)
-    // Shoes reach the floor at rest: Foot sits .033H up, Toe .008H.
+    // Shoes reach the floor at rest: Foot sits .033H up, Toe .008H. The heel box runs on to the toe joint (z .105H) so the toe cap overlaps it instead of floating in front.
     const footY = (0.53 - 0.03 - 0.235 - 0.232) * H, toeY = footY - 0.025 * H
-    mesh(new RoundedBoxGeometry(0.055 * H, footY + 0.025 * H, 0.105 * H, 2, 0.01 * H), shoe, foot, 0, (0.025 * H - footY) / 2, 0.0075 * H)
-    mesh(new RoundedBoxGeometry(0.055 * H, toeY + 0.02 * H, 0.06 * H, 2, 0.01 * H), shoe, toe, 0, (0.02 * H - toeY) / 2, 0.005 * H)
+    mesh(new RoundedBoxGeometry(0.055 * H, footY + 0.025 * H, 0.15 * H, 2, 0.01 * H), shoe, foot, 0, (0.025 * H - footY) / 2, 0.03 * H)
+    mesh(new RoundedBoxGeometry(0.055 * H, toeY + 0.02 * H, 0.055 * H, 2, 0.01 * H), shoe, toe, 0, (0.02 * H - toeY) / 2, 0.0075 * H)
   }
 
   const dispose = () => {

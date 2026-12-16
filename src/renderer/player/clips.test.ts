@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import * as THREE from 'three'
 import { SAMPLE_TEAMS } from '../../data/sampleTeams'
 import { TIMING } from '../../engine/timing'
+import { actionDefs } from './clipDefs/actions'
 import { baseDefs } from './clipDefs/base'
 import { bake, buildLibrary, mirror, split, type ClipDef } from './clips'
 
@@ -52,5 +53,45 @@ describe('clips', () => {
     expect(e.upper.tracks.some((t) => t.name === 'Hips.position')).toBe(false)
     const v = e.full.tracks.find((t) => t instanceof THREE.QuaternionKeyframeTrack)!.values
     expect(Math.hypot(v[0], v[1], v[2], v[3])).toBeCloseTo(1)
+  })
+
+  it('action clips: required names, TIMING durations/markers, handed mirrors', () => {
+    const lib = buildLibrary(H)
+    const want: Record<string, string> = {
+      set: 'set', pullup: 'pullup', fadeaway: 'fadeaway', floater: 'floater', hook: 'hook', freeThrow: 'ft',
+      fingerRoll: 'fingerRoll', euro: 'euro', reverse: 'reverse', contact: 'contact',
+      tomahawk: 'tomahawk', twoHand: 'twoHand', windmill: 'windmill', alleyOop: 'alleyOop',
+      chestPass: 'chest', bouncePass: 'bounce', lobPass: 'lob', overheadPass: 'overhead', catchBall: 'catch',
+      crossover: 'crossover', betweenLegs: 'betweenLegs', behindBack: 'behindBack', hesitation: 'hesitation', stepbackMove: 'stepbackMove', speedBurst: 'speedBurst',
+      contest: 'contest', reboundJump: 'rebound', stumble: 'stumble',
+    }
+    for (const [clip, key] of Object.entries(want)) {
+      const { def } = lib.get(clip)!, { dur, jumpFrac, ...marks } = TIMING[key]
+      void jumpFrac
+      expect(def.duration).toBe(dur)
+      expect(def.markers).toEqual(marks)
+      expect(def.keys[0][0]).toBe(0)
+      expect(def.keys.at(-1)![0]).toBe(dur)
+    }
+    for (const n of ['screenSet', 'boxOut']) expect(lib.get(n)!.def).toMatchObject({ duration: 0.8, loop: true })
+    for (const n of ['hook', 'tomahawk', 'crossover', 'euro']) expect(lib.has(`${n}_m`)).toBe(true)
+    for (const n of ['set', 'twoHand', 'chestPass']) expect(lib.has(`${n}_m`)).toBe(false)
+    for (const d of actionDefs) expect(mirror(mirror(d))).toEqual(d)
+  })
+
+  it('passes and catch are upper-body only', () => {
+    const lib = buildLibrary(H)
+    for (const n of ['chestPass', 'bouncePass', 'lobPass', 'overheadPass', 'catchBall']) expect(lib.get(n)!.lower.tracks).toHaveLength(0)
+  })
+
+  it('shots crouch on gather and extend at the jump', () => {
+    const hipsY = (n: string, t: number) => {
+      const tr = buildLibrary(H).get(n)!.full.tracks.find((x) => x.name === 'Hips.position')!
+      return tr.values[Math.round(t * 30) * 3 + 1] / H - 0.53
+    }
+    for (const n of ['set', 'pullup', 'fadeaway']) {
+      expect(hipsY(n, 0)).toBeLessThan(-0.07)
+      expect(hipsY(n, TIMING[n].jump!)).toBeGreaterThan(-0.03)
+    }
   })
 })
