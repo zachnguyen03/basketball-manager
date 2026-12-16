@@ -24,6 +24,7 @@ interface Scratch {
   flight: FlightScratch      // {scored,out} for the ball currently in flight
   jumpWinner: TeamIdx
   clockInbound: boolean      // clock runs during this inbound (after a made basket)
+  inboundShot: number        // shot clock the queued inbound starts with
   willScore: boolean         // the in-flight shot was solved as a make
   looseFromShot: boolean     // a grab of the current loose ball is a rebound
   shotLaunched: boolean
@@ -84,12 +85,21 @@ function killBall(g: Game, x: Scratch): void {
 }
 
 /** Queue an inbound for `team` at `at`; `secs` of dead time first (0 = start it now). */
-function queueInbound(g: Game, x: Scratch, team: TeamIdx, at: Vec2, secs: number, clockRuns = false): void {
+function queueInbound(g: Game, x: Scratch, team: TeamIdx, at: Vec2, secs: number, clockRuns = false, shotClock = 24): void {
   g.inbound = { team, spot: at, inbounder: '', readyAt: 0 }
   x.clockInbound = clockRuns
-  if (secs > 0) enterDead(g, secs, 'inbound')
-  else beginInbound(g)
+  x.inboundShot = shotClock
+  if (secs > 0) {
+    // the inbounder walks to the spot during the dead time; beginInbound only snaps the remainder
+    const p = nearestTo(g.players.filter(q => q.team === team), at)
+    g.inbound.inbounder = p.id
+    setTarget(p, at, 1)
+    p.faceTo = null
+    enterDead(g, secs, 'inbound')
+  } else beginInbound(g)
 }
+
+const nearestTo = (ps: PlayerState[], at: Vec2): PlayerState => ps.reduce((a, b) => (dist(b.pos, at) < dist(a.pos, at) ? b : a))
 
 /** Personal / shooting foul bookkeeping shared by foul() and shots fouled at release. */
 function chargeFoul(g: Game, fouler: PlayerState, shooting: boolean): void {
@@ -122,7 +132,7 @@ export function createGame(cfg: GameConfig): Game {
     lastPass: null, pendingShot: null, ft: null, inbound: null, reboundSpot: null, transitionUntil: 0, lastTouch: 0, events: [],
   }
   scratch.set(g, {
-    flight: { scored: false }, jumpWinner: 0, clockInbound: false, willScore: false, looseFromShot: false,
+    flight: { scored: false }, jumpWinner: 0, clockInbound: false, inboundShot: 24, willScore: false, looseFromShot: false,
     shotLaunched: false, ftOpen: false, foulShots: 0, shotDesc: '', deadVel: null, pass: null, lastToucher: players[0].id,
     screened: new Set(), moveRolled: new WeakSet(), burst: null,
   })
@@ -257,8 +267,9 @@ function tipOff(g: Game, x: Scratch): void {
 
 function beginInbound(g: Game): void {
   const ib = g.inbound!
-  const p = g.players.filter(q => q.team === ib.team).reduce((a, b) => (dist(b.pos, ib.spot) < dist(a.pos, ib.spot) ? b : a))
+  const p = ib.inbounder ? pl(g, ib.inbounder) : nearestTo(g.players.filter(q => q.team === ib.team), ib.spot)
   resetPlayers(g)
+  g.play = null
   p.pos = { ...ib.spot }
   p.vel = { x: 0, y: 0 }
   p.target = { ...ib.spot }
@@ -268,7 +279,7 @@ function beginInbound(g: Game): void {
   g.phase = 'inbound'
   g.afterDead = null
   g.reboundSpot = null
-  g.shotClock = 24
+  g.shotClock = sx(g).inboundShot
   setPossession(g, ib.team)
   setHeld(g, p)
 }
@@ -405,6 +416,7 @@ export function foul(g: Game, fouler: PlayerState, victim: PlayerState, shooting
   const x = sx(g)
   chargeFoul(g, fouler, shooting)
   const shots = shooting ? (g.pendingShot?.points ?? 2) : g.teamFouls[fouler.team] >= 5 ? 2 : 0
+  const keepsBall = victim.team === g.possession
   g.pendingShot = null
   x.pass = null
   killBall(g, x)
@@ -412,7 +424,7 @@ export function foul(g: Game, fouler: PlayerState, victim: PlayerState, shooting
   if (shots > 0) {
     g.ft = { shooter: victim.id, total: shots, done: 0, side: attackSide(victim.team, g.quarter) }
     enterDead(g, 1.0, 'freethrow')
-  } else queueInbound(g, x, victim.team, nearestEdge(victim.pos), 1.0)
+  } else queueInbound(g, x, victim.team, nearestEdge(victim.pos), 1.0, false, keepsBall ? Math.max(14, g.shotClock) : 24)
 }
 
 const TOV_TEXT: Record<string, string> = {
@@ -427,7 +439,7 @@ export function turnover(g: Game, p: PlayerState, kind: string, stealer?: Player
   x.pass = null
   if (stealer) {
     g.box[stealer.id].stl++
-    emit(g, 'steal', `${p.info.name} ${viaPass ? 'bad pass ' : ''}turnover (${stealer.info.name} steals)`, stealer)
+    emit(g, 'steal', `${p.info.name} ${viaPass || kind === 'badpass' ? 'bad pass ' : ''}turnover (${stealer.info.name} steals)`, stealer)
     setPossession(g, other)
     setHeld(g, stealer)
     g.shotClock = 24
@@ -517,7 +529,10 @@ function updateBall(g: Game, x: Scratch): void {
   const b = g.ball
   if (b.mode === 'held' || b.mode === 'dribble') updateHeld(g)
   else if (b.mode === 'flight') updateFlight(g, x)
-  else if (x.deadVel) stepBall(g.ballPos, x.deadVel, DT, { scored: true, out: true }) // dead ball drops and settles
+  else if (g.phase === 'jumpball') { // tip-off toss: 6 ft up to 12 ft and back down to the jumpers' hands
+    const s = clamp(g.t / g.phaseUntil, 0, 1)
+    g.ballPos.z = 6 + 24 * s * (1 - s)
+  } else if (x.deadVel) stepBall(g.ballPos, x.deadVel, DT, { scored: true, out: true }) // dead ball drops and settles
 }
 
 function updateHeld(g: Game): void {
@@ -650,6 +665,16 @@ function launchShot(g: Game, x: Scratch, sh: PlayerState): void {
     g.pendingShot = null
     emit(g, 'block', `${b.info.name} blocks ${sh.info.name}'s ${x.shotDesc}`, b, side)
   } else if (fouled) chargeFoul(g, pl(g, ps.fouledBy!), true)
+
+  if (ps.kind === 'dunk' && !ps.make && !ps.blockedBy) { // a missed dunk rattles the rim at once: rim event, shot-clock reset, live ball
+    const b = g.ball
+    if (b.mode === 'flight') {
+      emit(g, 'rim', 'Off the rim', undefined, side)
+      b.touchedRim = true
+      g.shotClock = 24
+      shotResolved(g, x, b)
+    }
+  }
 }
 
 /** The shooter was fouled and the shot missed: free throws after a short dead ball. */
@@ -704,15 +729,18 @@ function updateFlight(g: Game, x: Scratch): void {
       emit(g, ev.type, ev.type === 'rim' ? 'Off the rim' : 'Off the backboard', undefined, ev.side)
       b.touchedRim = true
       if (b.kind === 'shot' && !ft) { g.shotClock = 24; shotResolved(g, x, b) }
+      else if (b.kind === 'shot' && ft && x.ftOpen && !x.willScore && g.ft && g.ft.done + 1 === g.ft.total) ftResolve(g, x, false) // last FT: live off the iron
     } else if (ev.type === 'floor') {
       if (b.kind === 'shot') { if (ft) { if (x.ftOpen && !x.flight.scored) ftResolve(g, x, false) } else shotResolved(g, x, b) }
       else if (b.kind === 'pass' && x.pass?.variant === 'bounce' && !x.pass.bounced) rebounce(g, x, b)
     } else if (ev.type === 'out' && !ft) {
-      if (g.lastTouch !== g.possession) { // off the defense: no turnover, the offense keeps it (shot clock unchanged)
+      // an untouched shot (miss / air ball) is not a turnover; the other team of the last toucher gets it
+      const fromShot = b.kind === 'shot' || (b.kind === 'loose' && x.looseFromShot)
+      if (fromShot || g.lastTouch !== g.possession) { // off the defense: offense keeps it with the shot clock unchanged
         g.pendingShot = null
-        const at = nearestEdge(g.ballPos)
+        const at = nearestEdge(g.ballPos), team = (1 - g.lastTouch) as TeamIdx
         killBall(g, x)
-        queueInbound(g, x, g.possession, at, 1.0)
+        queueInbound(g, x, team, at, 1.0, false, team === g.possession ? g.shotClock : 24)
       } else turnover(g, pl(g, x.lastToucher), 'oob')
     }
   }
@@ -765,6 +793,7 @@ function tryGrab(g: Game, x: Scratch, b: Extract<Game['ball'], { mode: 'flight' 
     && (b.vel.z < 0 || bp.z < 8))
   if (!cands.length) return
   const { p } = cands[g.rng.weighted(cands.map(c => ({ w: c.p.info.r.rebound ** 2 / (0.5 + c.d) * (c.p.action.kind === 'boxOut' ? 1.4 : 1) })))]
+  const prevToucher = x.lastToucher
   setHeld(g, p)
   g.reboundSpot = null
   if (g.phase === 'inbound') { g.phase = 'live'; g.inbound = null }
@@ -773,10 +802,7 @@ function tryGrab(g: Game, x: Scratch, b: Extract<Game['ball'], { mode: 'flight' 
     g.box[p.id][oreb ? 'oreb' : 'dreb']++
     emit(g, 'rebound', `${p.info.name} ${oreb ? 'offensive' : 'defensive'} rebound`, p)
     if (!oreb) { setPossession(g, p.team); g.transitionUntil = g.t + 4 }
-    g.shotClock = oreb ? 14 : 24
-  } else if (p.team !== g.possession) {
-    setPossession(g, p.team)
-    g.transitionUntil = g.t + 4
-    g.shotClock = 24
-  }
+    if (!oreb) g.shotClock = 24
+    else if (b.touchedRim) g.shotClock = 14
+  } else if (p.team !== g.possession) turnover(g, pl(g, prevToucher), 'badpass', p) // loose-pass recovery by the defense
 }

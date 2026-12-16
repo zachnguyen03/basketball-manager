@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import { SAMPLE_TEAMS } from '../data/sampleTeams'
-import { createGame, foul, setTarget, startPass, startShot, step } from './game'
+import { createGame, foul, setTarget, startPass, startShot, step, turnover } from './game'
 import { attackSide, fromUV } from './court'
 import type { Game, GameEvent } from './types'
 
@@ -88,22 +88,51 @@ describe('shots', () => {
     expect(g.box[h.id].fgm).toBe(0)
   })
 
-  it('a blocked shot that goes out of bounds is no turnover: the shooting team keeps the ball', () => {
-    let seen = 0
-    for (let seed = 1; seed <= 60 && !seen; seed++) {
-      const { g, h } = setup(seed, 6, 0)
-      startShot(g, h, 'layup', 'fingerRoll')
-      const d = g.players.find(p => p.team !== h.team)!
-      g.pendingShot!.blockedBy = d.id; g.pendingShot!.fouledBy = null
-      const ev = play(g, 200)
-      if (!ev.some(e => e.type === 'turnover' && /out of bounds/.test(e.text)) && g.inbound?.team !== h.team) continue
-      seen++
-      expect(ev.some(e => e.type === 'turnover')).toBe(false)
-      expect(g.box[h.id].tov).toBe(0)
-      expect(g.possession).toBe(h.team)
-      expect(g.inbound?.team).toBe(h.team)
-    }
-    expect(seen).toBeGreaterThan(0)
+  // launch the shot, then force the ball to land out of bounds without anyone touching it
+  const launchThenOut = (g: Game, h: Game['players'][number], blockedBy: string | null) => {
+    startShot(g, h, 'layup', 'fingerRoll')
+    g.pendingShot!.make = false; g.pendingShot!.blockedBy = blockedBy; g.pendingShot!.fouledBy = null
+    const ev: GameEvent[] = []
+    for (let i = 0; i < 200 && g.ball.mode !== 'flight'; i++) ev.push(...step(g))
+    expect(g.ball.mode).toBe('flight')
+    Object.assign(g.ballPos, { x: 0, y: 30, z: 0.5 })
+    ;(g.ball as unknown as { vel: object }).vel = { x: 0, y: 2, z: -10 }
+    ev.push(...play(g, 5))
+    return ev
+  }
+
+  it('an untouched missed shot out of bounds is no turnover: the defense gets the ball', () => {
+    const { g, h } = setup(5, 6, 0)
+    const ev = launchThenOut(g, h, null)
+    expect(ev.some(e => e.type === 'turnover' || e.type === 'steal')).toBe(false)
+    expect(g.box[h.id].tov).toBe(0)
+    expect(g.inbound?.team).toBe(1 - h.team)
+    play(g, 90)
+    expect(g.possession).toBe(1 - h.team)
+  })
+
+  it('a blocked shot that goes out of bounds is no turnover: the shooting team keeps the ball and the shot clock', () => {
+    const { g, h } = setup(5, 6, 0)
+    g.shotClock = 9
+    const d = g.players.find(p => p.team !== h.team)!
+    const ev = launchThenOut(g, h, d.id)
+    expect(ev.some(e => e.type === 'turnover')).toBe(false)
+    expect(g.box[h.id].tov).toBe(0)
+    expect(g.inbound?.team).toBe(h.team)
+    expect(g.possession).toBe(h.team)
+    expect(g.shotClock).toBeLessThan(9.2)
+    expect(g.shotClock).toBeGreaterThan(8)
+  })
+
+  it('a missed dunk rattles the rim: rim event, shot clock reset, loose ball', () => {
+    const { g, h } = setup(5, 3, 0)
+    startShot(g, h, 'dunk', 'tomahawk')
+    g.pendingShot!.make = false; g.pendingShot!.blockedBy = null; g.pendingShot!.fouledBy = null
+    g.shotClock = 7
+    const ev = play(g, 120)
+    expect(ev.some(e => e.type === 'rim')).toBe(true)
+    expect(ev.some(e => e.type === 'miss')).toBe(true)
+    expect(g.shotClock).toBeGreaterThan(20)
   })
 
   it('a fouled make is and-1 (1 FT); a fouled miss is 2 FTs, 3 from deep; no fga on the fouled miss', () => {
@@ -164,6 +193,7 @@ describe('free throws', () => {
 })
 
 describe('edge cases', () => {
+  const play = (g: Game, n: number) => { for (let i = 0; i < n; i++) step(g) }
   const live = (seed: number) => { const g = mk(seed); for (let i = 0; i < 300 && g.phase !== 'live'; i++) step(g); return g }
 
   it('a buzzer-beater layup that banks in still counts', () => {
@@ -179,6 +209,36 @@ describe('edge cases', () => {
     for (let i = 0; i < 400 && g.quarter === 1; i++) step(g)
     expect(g.score[h.team]).toBe(before + 2)
     expect(g.quarter).toBe(2)
+  })
+
+  it('the inbounder walks to the spot instead of teleporting', () => {
+    const g = live(5)
+    const p = g.players[g.possession * 5]
+    p.pos = { x: 0, y: 24 }
+    const mates = g.players.filter(q => q.team !== p.team)
+    mates.forEach((q, i) => { q.pos = { x: -30, y: -20 + 4 * i }; q.vel = { x: 0, y: 0 } })
+    mates[0].pos = { x: 0, y: 16 }
+    turnover(g, p, 'travel')
+    expect(g.inbound!.inbounder).toBe(mates[0].id)
+    const ib = mates[0]
+    let last = { ...ib.pos }, maxJump = 0, ticks = 0
+    while (g.phase !== 'inbound' && ticks++ < 200) {
+      step(g)
+      maxJump = Math.max(maxJump, Math.hypot(ib.pos.x - last.x, ib.pos.y - last.y)); last = { ...ib.pos }
+    }
+    step(g)
+    maxJump = Math.max(maxJump, Math.hypot(ib.pos.x - last.x, ib.pos.y - last.y))
+    expect(g.phase).toBe('inbound')
+    expect(maxJump).toBeLessThan(2) // only the ~1.5 ft back-in-bounds remainder snaps
+  })
+
+  it('a same-team inbound after a non-bonus foul on the offense keeps at least 14 on the shot clock', () => {
+    const g = live(5)
+    g.shotClock = 9
+    foul(g, g.players[5 - g.possession * 5], g.players[g.possession * 5], false)
+    play(g, 90)
+    expect(g.shotClock).toBeGreaterThanOrEqual(13.9)
+    expect(g.shotClock).toBeLessThan(15)
   })
 
   it('a pass thrown out of bounds gives exactly one turnover', () => {

@@ -15,6 +15,8 @@ interface PD {
   poster?: string; blockSide?: number; entered?: boolean; postPlan?: 'drop' | 'hook' | 'fade'
   nextRev?: number; cut?: { id: string; until: number; dest: Vec2 } | null; cutCool?: number
 }
+/** Urgency clock: whichever runs out first, the shot clock or the quarter. */
+const urgentClock = (g: Game): number => Math.min(g.shotClock, g.clock)
 const pd = (g: Game): PD => g.play!.data as PD
 
 interface Slot { pos: Vec2; urg: number; role: string; free: boolean; face: Vec2 | null }
@@ -279,7 +281,7 @@ function driveStep(g: Game, h: PlayerState, side: Side): void {
 }
 
 function decide(g: Game, h: PlayerState, side: Side): void {
-  const D = pd(g), type = g.play!.type, sc = g.shotClock, rim = attackHoop(g, h.team), d = dist(h.pos, rim)
+  const D = pd(g), type = g.play!.type, sc = urgentClock(g), rim = attackHoop(g, h.team), d = dist(h.pos, rim)
   const since = g.t - (D.caughtAt ?? g.t), cl = closest(g, h), r = h.info.r
 
   const shot = chooseShot(g, h, side)
@@ -318,7 +320,7 @@ function decide(g: Game, h: PlayerState, side: Side): void {
 function postThink(g: Game, h: PlayerState, side: Side): void {
   const D = pd(g), rim = attackHoop(g, h.team), d = dist(h.pos, rim), el = g.t - (D.caughtAt ?? g.t)
   D.entered = true
-  if (g.shotClock < 4) return decide(g, h, side)
+  if (urgentClock(g) < 4) return decide(g, h, side)
   if (opponents(g, h).filter(o => dist(o.pos, h.pos) < 6).length >= 2) { // kick-out
     const o = best(passOptions(g, h, side).filter(x => x.risk < 0.3), x => x.v)
     if (o) return doPass(g, h, o)
@@ -350,7 +352,7 @@ function fastThink(g: Game, h: PlayerState, side: Side): void {
 }
 
 function handlerThink(g: Game, h: PlayerState, side: Side): void {
-  const D = pd(g), type = g.play!.type, sc = g.shotClock, rim = attackHoop(g, h.team), d = dist(h.pos, rim), top = spot(side, 'top')
+  const D = pd(g), type = g.play!.type, sc = urgentClock(g), rim = attackHoop(g, h.team), d = dist(h.pos, rim), top = spot(side, 'top')
   if (D.hid !== h.id) { D.hid = h.id; D.caughtAt = g.t; D.nextDecide = g.t + 0.3; D.driving = 0 }
   if (type === 'fastbreak' && sc >= 4) return fastThink(g, h, side)
   if (!D.arrived && (dist(h.pos, top) < 3 || sc < 8)) D.arrived = true
@@ -394,7 +396,7 @@ function managePlay(g: Game, h: PlayerState, side: Side): void {
   const frontcourt = toUV(side, h.pos).u < 47
   if (g.forcedPlay) return frontcourt ? startPlay(g, h, g.forcedPlay) : undefined
   if (g.t < g.transitionUntil && opponents(g, h).filter(o => dist(o.pos, rim) > dist(h.pos, rim)).length >= 2) return startPlay(g, h, 'fastbreak')
-  if (!frontcourt && g.shotClock >= 6) return
+  if (!frontcourt && urgentClock(g) >= 6) return
   const hasPost = g.players.some(p => p.team === h.team && isBig(p) && (p.info.r.close + p.info.r.strength) / 2 >= 65)
   const opts: [PlayType, number][] = [['pnr', 0.4], ['iso', 0.15], ['post', hasPost ? 0.15 : 0], ['motion', 0.3]]
   startPlay(g, h, opts[g.rng.weighted(opts.map(([, w]) => ({ w })))][0])
@@ -449,7 +451,7 @@ export function offenseThink(g: Game): void {
   handler.role = 'handler'
   if (!live || !holding || handler.action.kind !== 'none') return
   if (!g.play) { // backcourt: bring it up to the top
-    setTarget(handler, spot(side, 'top'), g.shotClock >= 6 ? 0.75 : 1) // forcedPlay can leave no play in the backcourt
+    setTarget(handler, spot(side, 'top'), urgentClock(g) >= 6 ? 0.75 : 1) // forcedPlay can leave no play in the backcourt
     return
   }
   handlerThink(g, handler, side)

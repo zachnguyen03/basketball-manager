@@ -12,6 +12,19 @@ function run(g: Game, secs: number, f: (g: Game) => void): void {
 }
 
 describe('offense AI', () => {
+  it('takes a last shot before the quarter ends even with a fresh shot clock', () => {
+    let taken = 0
+    for (const seed of [1, 2, 3, 4, 5, 6]) {
+      const g = mk(seed)
+      for (let i = 0; i < 300 && g.phase !== 'live'; i++) step(g)
+      g.clock = 5; g.shotClock = 20
+      let shot = false
+      for (let i = 0; i < 600 && g.quarter === 1; i++) if (step(g).some(e => e.type === 'shot')) shot = true
+      if (shot) taken++
+    }
+    expect(taken).toBeGreaterThanOrEqual(5)
+  })
+
   it('forced pnr over 60 s produces a screen action', () => {
     let screens = 0
     for (const seed of [1, 2, 3]) {
