@@ -636,8 +636,8 @@ function launchShot(g: Game, x: Scratch, sh: PlayerState): void {
     points: ps.blockedBy ? 0 : points, arriveAt: g.t + (sim.events[0]?.t ?? 1), side,
   }
   g.reboundSpot = reboundSpot
-  g.lastTouch = sh.team
-  x.lastToucher = sh.id
+  g.lastTouch = ps.blockedBy ? pl(g, ps.blockedBy).team : sh.team
+  x.lastToucher = ps.blockedBy ?? sh.id
   if (!isFt) {
     // a shot fouled on a miss is not a field-goal attempt
     if (!(fouled && !willScore)) { g.box[sh.id].fga++; if (points === 3) g.box[sh.id].tpa++ }
@@ -707,7 +707,14 @@ function updateFlight(g: Game, x: Scratch): void {
     } else if (ev.type === 'floor') {
       if (b.kind === 'shot') { if (ft) { if (x.ftOpen && !x.flight.scored) ftResolve(g, x, false) } else shotResolved(g, x, b) }
       else if (b.kind === 'pass' && x.pass?.variant === 'bounce' && !x.pass.bounced) rebounce(g, x, b)
-    } else if (ev.type === 'out' && !ft) turnover(g, pl(g, x.lastToucher), 'oob')
+    } else if (ev.type === 'out' && !ft) {
+      if (g.lastTouch !== g.possession) { // off the defense: no turnover, the offense keeps it (shot clock unchanged)
+        g.pendingShot = null
+        const at = nearestEdge(g.ballPos)
+        killBall(g, x)
+        queueInbound(g, x, g.possession, at, 1.0)
+      } else turnover(g, pl(g, x.lastToucher), 'oob')
+    }
   }
 
   const b = g.ball

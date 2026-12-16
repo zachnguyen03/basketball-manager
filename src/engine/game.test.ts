@@ -88,6 +88,24 @@ describe('shots', () => {
     expect(g.box[h.id].fgm).toBe(0)
   })
 
+  it('a blocked shot that goes out of bounds is no turnover: the shooting team keeps the ball', () => {
+    let seen = 0
+    for (let seed = 1; seed <= 60 && !seen; seed++) {
+      const { g, h } = setup(seed, 6, 0)
+      startShot(g, h, 'layup', 'fingerRoll')
+      const d = g.players.find(p => p.team !== h.team)!
+      g.pendingShot!.blockedBy = d.id; g.pendingShot!.fouledBy = null
+      const ev = play(g, 200)
+      if (!ev.some(e => e.type === 'turnover' && /out of bounds/.test(e.text)) && g.inbound?.team !== h.team) continue
+      seen++
+      expect(ev.some(e => e.type === 'turnover')).toBe(false)
+      expect(g.box[h.id].tov).toBe(0)
+      expect(g.possession).toBe(h.team)
+      expect(g.inbound?.team).toBe(h.team)
+    }
+    expect(seen).toBeGreaterThan(0)
+  })
+
   it('a fouled make is and-1 (1 FT); a fouled miss is 2 FTs, 3 from deep; no fga on the fouled miss', () => {
     for (const [u, v, make, fts, fga] of [[6, 0, true, 1, 1], [6, 0, false, 2, 0], [32, 0, false, 3, 0]] as const) {
       const { g, h } = setup(5, u, v)
