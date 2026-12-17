@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import * as THREE from 'three'
 import { SAMPLE_TEAMS } from '../../data/sampleTeams'
 import type { PlayerInfo } from '../../engine/types'
-import { buildRig, BONES } from './rig'
+import { buildRig, BONES, lowestSole } from './rig'
 import { buildBody, loftParts, shapeOf } from './body'
 import { buildUniform, skinTexture } from './uniform'
 
@@ -86,6 +86,19 @@ describe.each(infos)('uniform (%s)', (_n, info) => {
       const uv = m.geometry.getAttribute('uv')
       for (let i = 0; i < uv.count; i++) { expect(uv.getY(i)).toBeGreaterThanOrEqual(0); expect(uv.getY(i)).toBeLessThanOrEqual(1) }
     }
+  })
+
+  it('jersey and shorts skin weights sum to 1', () => {
+    for (const m of [uniform.jersey, uniform.shorts]) {
+      const sw = m.geometry.getAttribute('skinWeight')
+      for (let i = 0; i < sw.count; i++) expect(Math.abs(sw.getX(i) + sw.getY(i) + sw.getZ(i) + sw.getW(i) - 1)).toBeLessThan(1e-4)
+    }
+  })
+
+  it('lowest sole touches the floor at rest', () => {
+    const r = buildRig(info, colors)
+    r.root.updateMatrixWorld(true)
+    expect(Math.abs(lowestSole(r))).toBeLessThan(1e-3)
   })
 
   it('dispose is safe', () => { expect(() => uniform.dispose()).not.toThrow() })

@@ -15,8 +15,8 @@ export function looksOf(id: string): { hair: HairStyle; beard: Beard } {
 
 const clamp = (x: number, a: number, b: number) => Math.min(b, Math.max(a, x))
 const bump = (y: number, c: number, w: number) => Math.max(0, 1 - Math.abs(y - c) / w)
-const HEAD_R = 0.069 // skull radius / H: stylized, ~1.1x a real head (head.test caps the tallest hair+beard at 0.16H)
-const CENTER = 0.058 // skull centre above the Head bone / H
+const HEAD_R = 0.075 // skull radius / H: stylized, ~1.2x a real head (head.test caps the tallest hair+beard at 0.175H)
+const CENTER = 0.061 // skull centre above the Head bone / H
 
 /** Unit-sphere direction -> skull surface point (head units): wider cheekbones, squarer jaw, chin, brow ridge. */
 function skull(x: number, y: number, z: number, out = new THREE.Vector3()): THREE.Vector3 {
@@ -130,12 +130,14 @@ export function buildHead(
 /** Mitten + thumb in the Hand bone frame (hangs down -y); thin along the palm axis, palm toward the ball socket (-x for L, +x for R). */
 export function buildHand(hand: THREE.Bone, armLen: number, H: number, g: number, skin: THREE.Material, side: 'L' | 'R'): THREE.Mesh {
   const px = side === 'L' ? -1 : 1 // palm side
-  const L = 0.25 * armLen, w = 0.025 * H * Math.sqrt(g), t = 0.014 * H * Math.sqrt(g)
-  const palm = new THREE.SphereGeometry(1, 12, 8)
-  place(palm, [0, -0.46 * L, 0], [t, 0.52 * L, w])
-  const thumb = place(new THREE.CapsuleGeometry(0.009 * H, 0.035 * H, 3, 6), [px * t * 0.5, -0.32 * L, 0.85 * w], [1, 1, 1], -0.35)
-  const geo = mergeGeometries([palm, thumb])!
-  palm.dispose(); thumb.dispose()
+  const L = 0.25 * armLen, w = 0.027 * H * Math.sqrt(g), t = 0.014 * H * Math.sqrt(g)
+  // broad palm, a slimmer finger block curled a little toward the palm, and a thumb angled forward off the palm side
+  const palm = place(new THREE.SphereGeometry(1, 12, 8), [0, -0.36 * L, 0], [t, 0.36 * L, w])
+  const fingers = place(new THREE.SphereGeometry(1, 10, 6), [px * 0.3 * t, -0.74 * L, 0], [0.8 * t, 0.32 * L, 0.95 * w])
+  const thumb = place(new THREE.CapsuleGeometry(0.0095 * H, 0.032 * H, 3, 6), [px * 0.7 * t, -0.36 * L, 1.0 * w], [1, 1, 1], -0.6)
+  const parts = [palm, fingers, thumb]
+  const geo = mergeGeometries(parts)!
+  parts.forEach((p) => p.dispose())
   const m = new THREE.Mesh(geo, skin); m.name = `Hand${side}Mesh`; m.castShadow = true
   hand.add(m)
   return m

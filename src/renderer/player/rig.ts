@@ -5,14 +5,8 @@ import { buildBody, shapeOf } from './body'
 import { buildHand, buildHead, looksOf } from './head'
 import { buildUniform, skinTexture } from './uniform'
 
-export const BONES = [
-  'Hips', 'Spine', 'Chest', 'Neck', 'Head',
-  'ShoulderL', 'UpperArmL', 'ForeArmL', 'HandL', 'ShoulderR', 'UpperArmR', 'ForeArmR', 'HandR',
-  'UpLegL', 'LegL', 'FootL', 'ToeL', 'UpLegR', 'LegR', 'FootR', 'ToeR',
-] as const
-export type BoneName = (typeof BONES)[number]
-export const LOWER: readonly BoneName[] = ['Hips', 'UpLegL', 'LegL', 'FootL', 'ToeL', 'UpLegR', 'LegR', 'FootR', 'ToeR']
-export const UPPER: readonly BoneName[] = BONES.filter((b) => !LOWER.includes(b))
+export { BONES, LOWER, UPPER, type BoneName } from './bones'
+import type { BoneName } from './bones'
 
 export interface Rig {
   root: THREE.Group

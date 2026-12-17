@@ -1,9 +1,8 @@
 import * as THREE from 'three'
-import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js'
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
+import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import type { PlayerInfo } from '../../engine/types'
 import { loftParts, SOCK_V, type BodyShape, type BodyPart } from './body'
-import { BONES, type BoneName } from './rig'
+import { BONES, type BoneName } from './bones'
 
 export interface Uniform {
   jersey: THREE.SkinnedMesh
@@ -58,10 +57,10 @@ const mapUV = (geo: THREE.BufferGeometry, f: (u: number, v: number) => [number, 
  * between the neck and armhole edges (u 0.07-0.115, about 2 in at the shoulder).
  */
 const HOLES: [number, number, number][] = [[0, 0.07, 0.15], [0.5, 0.07, 0.05], [0.25, 0.135, 0.4], [0.75, 0.135, 0.4]]
-/** Shorts hem notch on the outer side (atlas u 0.25): half-width in u, height in atlas v. */
-const NOTCH = [0.05, 0.07]
-/** Share of the Hips bone in the shorts tube at its top (tucked under the waistband), fading out by mid-thigh (more and the thigh pokes through). */
-const HANG = 0.85
+/** Shorts hem notch on the outer side (atlas u 0.25): half-width in u, height x H (a shallow V, ~2 in). */
+const NOTCH_U = 0.045, NOTCH_H = 0.025
+/** Share of the Hips bone in the shorts tube at its top (under the waistband), gone by mid-thigh: closes the crotch in a stance yet follows a high knee (more, or any at the hem, and the thigh pokes through). */
+const HANG = 0.45
 const wrapD = (u: number, c: number) => Math.abs((((u - c) % 1) + 1.5) % 1 - 0.5)
 const holeEdge = (d: number, half: number, depth: number) => 1 - depth * Math.sqrt(Math.max(0, 1 - (d / half) ** 2))
 const inHole = (u: number, v: number) => HOLES.some(([c, h, dep]) => { const d = wrapD(u, c); return d < h && v > holeEdge(d, h, dep) })
@@ -71,7 +70,7 @@ const JV = (v: number) => 0.5 + 0.5 * v
 const LEG_V = (v: number, vHem: number) => Math.max(0, 0.28 * (1 - v / vHem))
 
 /** Primary base, side stripes, numbers and trim; openings and the hem notch are cut to alpha 0 (the cloth uses alphaTest). */
-function uniformTexture(number: number, colors: { primary: string; secondary: string }): THREE.CanvasTexture | null {
+function uniformTexture(number: number, colors: { primary: string; secondary: string }, notchV: number): THREE.CanvasTexture | null {
   if (typeof document === 'undefined') return null
   const S = 1024, w = 0.014 * S
   const c = document.createElement('canvas'); c.width = c.height = S
@@ -95,7 +94,7 @@ function uniformTexture(number: number, colors: { primary: string; secondary: st
   }
   // hem notch on the outer side of both legs (mirrored right leg puts both at u = 0.25)
   const notch = new Path2D()
-  notch.moveTo(X(0.25 - NOTCH[0]), S + w); notch.lineTo(X(0.25), Y(NOTCH[1])); notch.lineTo(X(0.25 + NOTCH[0]), S + w); notch.closePath()
+  notch.moveTo(X(0.25 - NOTCH_U), S + w); notch.lineTo(X(0.25), Y(notchV)); notch.lineTo(X(0.25 + NOTCH_U), S + w); notch.closePath()
   g.strokeStyle = colors.secondary; g.lineWidth = 2 * w
   for (const p of [...holes, notch]) g.stroke(p)
   g.globalCompositeOperation = 'destination-out'
@@ -128,7 +127,7 @@ export function buildUniform(
 
   // --- jersey: loose torso shell; neckline and armholes are cut coarsely here and exactly by the texture's alpha ---
   const hem = at('Hips').y - 0.03 * H
-  let jersey = loftParts(bones, shape, ['torso'], (_p, t) => 1.05 + 0.08 * (1 - Math.min(1, t / 0.5)))
+  let jersey = loftParts(bones, shape, ['torso'], (_p, t) => 1.05 + 0.1 * (1 - Math.min(1, t / 0.35))) // loose over the hips, close over the chest
   jersey = cutTris(jersey, (t) => Math.max(...t.ys) >= hem && !t.uvs.every(([u, v]) => inHole(u, v)))
   pushOut(jersey, OFF * H)
   const jp = jersey.getAttribute('position')
@@ -144,7 +143,7 @@ export function buildUniform(
   mapUV(band, (u, v) => [u, 0.3 + 0.16 * (v / 0.15)])
   const leg = (part: BodyPart, mirror: boolean) => {
     let l = loftParts(bones, shape, [part], () => 1)
-    l = cutTris(l, (t) => Math.max(...t.ys) <= waist - 0.025 * H && Math.max(...t.ys) > hemS) // the ring straddling the hem is clamped to it below
+    l = cutTris(l, (t) => Math.max(...t.ys) <= waist - 0.035 * H && Math.max(...t.ys) > hemS) // the ring straddling the hem is clamped to it below
     // Clamped hem vertices take the weights of the lowest unclamped vertex in their column, so the hem moves with the thigh, not the shin.
     const p = l.getAttribute('position'), uv = l.getAttribute('uv'), si = l.getAttribute('skinIndex'), sw = l.getAttribute('skinWeight')
     const above = new Map<number, number>()
@@ -158,13 +157,13 @@ export function buildUniform(
     }
     // Re-shape each ring to a loose, nearly straight tube around the thigh: half-widths / H (inner side wider at the crotch so the
     // inner thigh never pokes through), depth, x g; the centre moves out a little toward the hem.
-    const lx = at(part === 'legL' ? 'UpLegL' : 'UpLegR').x, hips = BONES.indexOf('Hips') // (rig imports this module: no top-level BONES use)
+    const lx = at(part === 'legL' ? 'UpLegL' : 'UpLegR').x, hips = BONES.indexOf('Hips')
     for (let i = 0; i < p.count; i++) {
       const y = Math.max(p.getY(i), hemS), f = (waist - y) / (waist - hemS), a = uv.getX(i) * Math.PI * 2, sa = Math.sin(a)
-      const outer = sa * lx > 0, hw = (outer ? 0.046 + 0.016 * Math.sqrt(f) : 0.085 - 0.025 * f) * g * H, hd = (0.064 + 0.018 * Math.sqrt(f)) * g * H, cx = (1.1 + 0.1 * f) * lx
+      const outer = sa * lx > 0, hw = (outer ? 0.044 + 0.022 * Math.sqrt(f) : 0.085 - 0.025 * f) * g * H, hd = (0.064 + 0.014 * Math.sqrt(f)) * g * H, cx = (1.1 + 0.1 * f) * lx
       p.setXYZ(i, cx + hw * sa, y, hd * Math.cos(a))
       // the upper tube hangs from the hips more than it follows the thigh: no splayed crotch or flaring tops in a stance
-      const k = HANG * Math.max(0, 1 - f / 0.55) ** 2, w = new Map<number, number>()
+      const k = HANG * Math.max(0, 1 - f / 0.45) ** 2, w = new Map<number, number>()
       for (let c = 0; c < 4; c++) w.set(si.getComponent(i, c), (w.get(si.getComponent(i, c)) ?? 0) + (1 - k) * sw.getComponent(i, c))
       w.set(hips, (w.get(hips) ?? 0) + k)
       const top = [...w].sort((x, y) => y[1] - x[1]).slice(0, 4), sum = top.reduce((x, y) => x + y[1], 0)
@@ -177,7 +176,7 @@ export function buildUniform(
   const shortsGeo = mergeGeometries([band, leg('legL', false), leg('legR', true)])!
   shortsGeo.computeVertexNormals()
 
-  const tex = uniformTexture(info.number, colors)
+  const tex = uniformTexture(info.number, colors, LEG_V(vHem - (NOTCH_H * H) / (legTop - legBot), vHem))
   const cloth = () => std(tex ? '#ffffff' : colors.primary, { map: tex, alphaTest: tex ? 0.5 : 0 })
   const jerseyMat = cloth(), shortsMat = cloth()
   geos.push(jersey, shortsGeo)
@@ -191,34 +190,54 @@ export function buildUniform(
   const jerseyMesh = skinned(jersey, jerseyMat, 'Jersey'), shortsMesh = skinned(shortsGeo, shortsMat, 'Shorts')
 
   // --- high-top shoes: rigid on Foot/Toe, floor placement as in rig.ts (Foot and Toe heights at rest) ---
-  // One shoe from overlapping rounded pieces of equal width: gum sole under a white upper (heel/midfoot on Foot, toe box on Toe),
-  // team-colour heel counter and collar.
+  // White upper extruded from a side profile (ankle tapering in, vamp sloping to a rounded toe box on Toe), a gum sole cut from
+  // the footprint outline under it, a team-colour collar.
   const white = std('#f5f5f5'), gum = std(GUM), accent = std(colors.primary)
   const shoes: Uniform['shoes'] = { L: [], R: [] }
-  /** Rounded box spanning [y0, y1] x [z0, z1] in the bone frame. */
-  const box = (bone: THREE.Object3D, mat: THREE.Material, w: number, y0: number, y1: number, z0: number, z1: number, r: number, list: THREE.Mesh[], seg = 2) => {
-    const geo = new RoundedBoxGeometry(w, y1 - y0, z1 - z0, seg, Math.min(r, (y1 - y0) / 2 - 1e-4)); geos.push(geo)
-    const m = new THREE.Mesh(geo, mat); m.castShadow = true; m.position.set(0, (y0 + y1) / 2, (z0 + z1) / 2); bone.add(m); list.push(m)
+  const add = (bone: THREE.Object3D, geo: THREE.BufferGeometry, mat: THREE.Material, list: THREE.Mesh[]) => {
+    geos.push(geo); const m = new THREE.Mesh(geo, mat); m.castShadow = true; bone.add(m); list.push(m)
   }
-  const uw = 0.062 * H, sw = uw + 0.002 * H, sole = 0.013 * H
+  const bev = 0.006 * H
+  /** Side profile [z, height above the floor] (x H) extruded across `w`, then narrowed per vertex by `keep(height, z)`; floor at y = -f. */
+  const upper = (prof: [number, number][], w: number, f: number, keep: (y: number, z: number) => number) => {
+    const sh = new THREE.Shape()
+    prof.forEach(([z, y], i) => (i ? sh.lineTo(z * H, y * H - f) : sh.moveTo(z * H, y * H - f)))
+    const geo = new THREE.ExtrudeGeometry(sh, { depth: w - 2 * bev, bevelEnabled: true, bevelThickness: bev, bevelSize: bev, bevelSegments: 2 })
+    geo.translate(0, 0, -(w - 2 * bev) / 2).rotateY(-Math.PI / 2) // shape x -> forward z, extrusion -> across x
+    const p = geo.getAttribute('position')
+    for (let i = 0; i < p.count; i++) p.setX(i, p.getX(i) * keep((p.getY(i) + f) / H, p.getZ(i) / H))
+    geo.deleteAttribute('uv'); geo.deleteAttribute('normal')
+    const smoothGeo = mergeVertices(geo); geo.dispose() // weld the extrusion's split vertices: smooth shading over the bevels
+    smoothGeo.computeVertexNormals()
+    return smoothGeo
+  }
+  /** Footprint from z0 to z1 (x H), rounded by r0 at the heel end and r1 at the toe end, `t` thick, on the floor (y = -f). */
+  const footprint = (w: number, z0: number, z1: number, r0: number, r1: number, t: number, f: number) => {
+    const hw = w / 2, sh = new THREE.Shape()
+    sh.moveTo(-hw, z0 * H + r0); sh.lineTo(-hw, z1 * H - r1); sh.quadraticCurveTo(-hw, z1 * H, -hw + r1, z1 * H); sh.lineTo(hw - r1, z1 * H)
+    sh.quadraticCurveTo(hw, z1 * H, hw, z1 * H - r1); sh.lineTo(hw, z0 * H + r0); sh.quadraticCurveTo(hw, z0 * H, hw - r0, z0 * H); sh.lineTo(-hw + r0, z0 * H)
+    sh.quadraticCurveTo(-hw, z0 * H, -hw, z0 * H + r0)
+    const geo = new THREE.ExtrudeGeometry(sh, { depth: t, bevelEnabled: false, curveSegments: 4 })
+    return geo.rotateX(Math.PI / 2).translate(0, -f + t, 0) // shape y -> forward z, extrusion -> down from the sole top
+  }
+  const uw = 0.062 * H, sw = uw + 0.004 * H, sole = 0.013 * H
   const collarR = (0.024 * g + 0.011) * H
+  const taper = (y: number) => 1 - 0.2 * clamp((y - 0.045) / 0.05, 0, 1) // high-top narrows toward the ankle
   for (const s of ['L', 'R'] as const) {
     const foot = bones[`Foot${s}`], toe = bones[`Toe${s}`], list = shoes[s]
     const F = at(`Foot${s}`).y, T = at(`Toe${s}`).y // heights above the floor at rest
-    const tz = toe.position.z // toe joint, forward of the foot bone
-    const up = (yAbs: number) => yAbs * H - F // floor height (x H) -> Foot frame
-    box(foot, gum, sw, -F, -F + sole, -0.046 * H, tz, 0.006 * H, list, 1)
-    box(foot, white, uw, -F + 0.5 * sole, up(0.088), -0.044 * H, 0.0, 0.02 * H, list) // heel and ankle, up to the collar
-    box(foot, white, uw, -F + 0.5 * sole, up(0.055), -0.02 * H, tz + 0.012 * H, 0.016 * H, list, 1) // vamp, sloping down to the toe box
-    box(foot, accent, uw + 0.003 * H, -F + sole, up(0.075), -0.047 * H, -0.024 * H, 0.012 * H, list, 1) // heel counter
-    box(toe, gum, sw, -T, -T + sole, -0.03 * H, 0.036 * H, 0.006 * H, list, 1)
-    box(toe, white, uw, -T + 0.5 * sole, -T + 0.042 * H, -0.04 * H, 0.037 * H, 0.019 * H, list) // rounded toe box
-    const collarTop = 0.095 * H - F
+    const tz = toe.position.z / H // toe joint, forward of the foot bone
+    add(foot, footprint(sw, -0.05, tz, 0.026 * H, 0.004 * H, sole, F), gum, list)
+    add(foot, upper([[-0.044, 0.012], [-0.05, 0.03], [-0.05, 0.06], [-0.045, 0.085], [-0.038, 0.096], [0.005, 0.092], [0.02, 0.08], [0.035, 0.066], [0.07, 0.052], [tz - 0.005, 0.043], [tz - 0.005, 0.012]], uw, F, taper), white, list)
+    add(toe, footprint(sw, -0.03, 0.044, 0.004 * H, 0.03 * H, sole, T), gum, list)
+    // toe box: sloping top to a rounded nose, narrowing to the tip in plan
+    add(toe, upper([[-0.035, 0.012], [-0.035, 0.047], [0.0, 0.044], [0.02, 0.039], [0.033, 0.031], [0.04, 0.021], [0.04, 0.012]], uw, T,
+      (_y, z) => Math.sqrt(Math.max(0.3, 1 - (Math.max(0, z) / 0.05) ** 2))), white, list)
+    const collarTop = 0.098 * H - F
     const collar = new THREE.LatheGeometry(
-      [[collarR - 0.006 * H, 0.016 * H], [collarR + 0.002 * H, 0.016 * H], [collarR + 0.004 * H, collarTop], [collarR - 0.002 * H, collarTop]].map(([x, y]) => new THREE.Vector2(x, y)), 14,
+      [[collarR - 0.006 * H, 0.016 * H], [collarR + 0.002 * H, 0.016 * H], [collarR + 0.003 * H, collarTop], [collarR - 0.003 * H, collarTop]].map(([x, y]) => new THREE.Vector2(x, y)), 14,
     )
-    geos.push(collar)
-    const cm = new THREE.Mesh(collar, accent); cm.castShadow = true; foot.add(cm); list.push(cm)
+    add(foot, collar, accent, list)
   }
 
   const dispose = () => {

@@ -17,14 +17,14 @@ describe('looksOf', () => {
 })
 
 describe('head', () => {
-  it('head scale: 0.13H-0.16H tall, top at H +-3%', () => {
+  it('head scale: 0.13H-0.175H tall, top at H +-3%', () => {
     const rig = buildRig(info, colors)
     for (const hair of ['buzz', 'afro', 'bald'] as HairStyle[]) for (const beard of ['none', 'short'] as const) {
       const h = buildHead(rig.bones.Head, rig.H, '#8d5524', { hair, beard })
       rig.root.updateMatrixWorld(true)
       const box = new THREE.Box3().setFromObject(h.group)
       expect(box.max.y - box.min.y).toBeGreaterThanOrEqual(0.13 * rig.H)
-      expect(box.max.y - box.min.y).toBeLessThanOrEqual(0.16 * rig.H)
+      expect(box.max.y - box.min.y).toBeLessThanOrEqual(0.175 * rig.H)
       expect(Math.abs(box.max.y - rig.H)).toBeLessThanOrEqual(0.03 * rig.H)
       h.dispose()
     }
