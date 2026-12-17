@@ -57,10 +57,12 @@ const mapUV = (geo: THREE.BufferGeometry, f: (u: number, v: number) => [number, 
  * between the neck and armhole edges (u 0.07-0.115, about 2 in at the shoulder).
  */
 const HOLES: [number, number, number][] = [[0, 0.07, 0.15], [0.5, 0.07, 0.05], [0.25, 0.135, 0.4], [0.75, 0.135, 0.4]]
-/** Shorts hem notch on the outer side (atlas u 0.25): half-width in u, height x H (a shallow V, ~2 in). */
+/** Shorts hem V on the outer side (atlas u 0.25), painted as trim only (no cut: nothing can hang below the hem): half-width in u, height x H (~2 in). */
 const NOTCH_U = 0.045, NOTCH_H = 0.025
 /** Share of the Hips bone in the shorts tube at its top (under the waistband), gone by mid-thigh: closes the crotch in a stance yet follows a high knee (more, or any at the hem, and the thigh pokes through). */
 const HANG = 0.45
+/** Hem raised at the back by this x H: the tube follows the (usually flexed) thigh, which tips the back hem down into a tail below the front. */
+const BACK_LIFT = 0.04
 const wrapD = (u: number, c: number) => Math.abs((((u - c) % 1) + 1.5) % 1 - 0.5)
 const holeEdge = (d: number, half: number, depth: number) => 1 - depth * Math.sqrt(Math.max(0, 1 - (d / half) ** 2))
 const inHole = (u: number, v: number) => HOLES.some(([c, h, dep]) => { const d = wrapD(u, c); return d < h && v > holeEdge(d, h, dep) })
@@ -69,7 +71,7 @@ const inHole = (u: number, v: number) => HOLES.some(([c, h, dep]) => { const d =
 const JV = (v: number) => 0.5 + 0.5 * v
 const LEG_V = (v: number, vHem: number) => Math.max(0, 0.28 * (1 - v / vHem))
 
-/** Primary base, side stripes, numbers and trim; openings and the hem notch are cut to alpha 0 (the cloth uses alphaTest). */
+/** Primary base, side stripes, numbers and trim; jersey openings are cut to alpha 0 (the cloth uses alphaTest). */
 function uniformTexture(number: number, colors: { primary: string; secondary: string }, notchV: number): THREE.CanvasTexture | null {
   if (typeof document === 'undefined') return null
   const S = 1024, w = 0.014 * S
@@ -92,13 +94,14 @@ function uniformTexture(number: number, colors: { primary: string; secondary: st
     for (let k = 0; k <= 32; k++) { const d = -h + (2 * h * k) / 32; p.lineTo(X(cc + d), Y(JV(holeEdge(Math.abs(d), h, dep)))) }
     p.lineTo(X(cc + h), -w); p.closePath(); holes.push(p)
   }
-  // hem notch on the outer side of both legs (mirrored right leg puts both at u = 0.25)
+  // hem V on the outer side of both legs (mirrored right leg puts both at u = 0.25): trim lines only
   const notch = new Path2D()
-  notch.moveTo(X(0.25 - NOTCH_U), S + w); notch.lineTo(X(0.25), Y(notchV)); notch.lineTo(X(0.25 + NOTCH_U), S + w); notch.closePath()
+  notch.moveTo(X(0.25 - NOTCH_U), S); notch.lineTo(X(0.25), Y(notchV)); notch.lineTo(X(0.25 + NOTCH_U), S)
   g.strokeStyle = colors.secondary; g.lineWidth = 2 * w
-  for (const p of [...holes, notch]) g.stroke(p)
+  for (const p of holes) g.stroke(p)
+  g.lineWidth = w; g.stroke(notch)
   g.globalCompositeOperation = 'destination-out'
-  for (const p of [...holes, notch]) g.fill(p)
+  for (const p of holes) g.fill(p)
   g.globalCompositeOperation = 'source-over'
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4
   return t
@@ -159,7 +162,8 @@ export function buildUniform(
     // inner thigh never pokes through), depth, x g; the centre moves out a little toward the hem.
     const lx = at(part === 'legL' ? 'UpLegL' : 'UpLegR').x, hips = BONES.indexOf('Hips')
     for (let i = 0; i < p.count; i++) {
-      const y = Math.max(p.getY(i), hemS), f = (waist - y) / (waist - hemS), a = uv.getX(i) * Math.PI * 2, sa = Math.sin(a)
+      const a = uv.getX(i) * Math.PI * 2, sa = Math.sin(a), hemA = hemS + BACK_LIFT * H * Math.max(0, -Math.cos(a))
+      const y = Math.max(p.getY(i), hemA), f = (waist - y) / (waist - hemS)
       const outer = sa * lx > 0, hw = (outer ? 0.044 + 0.022 * Math.sqrt(f) : 0.085 - 0.025 * f) * g * H, hd = (0.064 + 0.014 * Math.sqrt(f)) * g * H, cx = (1.1 + 0.1 * f) * lx
       p.setXYZ(i, cx + hw * sa, y, hd * Math.cos(a))
       // the upper tube hangs from the hips more than it follows the thigh: no splayed crotch or flaring tops in a stance
@@ -168,7 +172,7 @@ export function buildUniform(
       w.set(hips, (w.get(hips) ?? 0) + k)
       const top = [...w].sort((x, y) => y[1] - x[1]).slice(0, 4), sum = top.reduce((x, y) => x + y[1], 0)
       for (let c = 0; c < 4; c++) { si.setComponent(i, c, top[c]?.[0] ?? 0); sw.setComponent(i, c, top[c] ? top[c][1] / sum : 0) }
-      uv.setY(i, (legTop - y) / (legTop - legBot)) // keep v linear in y after the hem clamp: the hem is one straight atlas row
+      uv.setY(i, (vHem * (legTop - y)) / (legTop - hemA)) // v linear in y down to this column's hem: the hem is one straight atlas row
     }
     mapUV(l, (u, v) => [mirror ? 1 - u : u, LEG_V(v, vHem)])
     return l
