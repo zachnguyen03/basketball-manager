@@ -3,25 +3,15 @@ import type { PlayerInfo } from '../../engine/types'
 import { BONES, type BoneName } from './rig'
 
 export interface BodyShape { H: number; g: number; muscle: number; armLen: number }
-export interface Loft { geometry: THREE.BufferGeometry; rings: number; segs: number }
 export type BodyPart = 'torso' | 'neck' | 'armL' | 'armR' | 'legL' | 'legR'
 export const BODY_PARTS: readonly BodyPart[] = ['torso', 'neck', 'armL', 'armR', 'legL', 'legR']
 
 const SEGS = 16
 const BLEND = 0.25 // joint blend half-width as a fraction of the shorter adjacent segment
-const BEND = 0.9 // same for elbow and knee: wide, so the inside of a deep bend does not fold over
+const SHOULDER = 0.25 // shoulder swings ~180 degrees: a tighter blend keeps rings from sitting at 50/50 across the whole arc
+const BEND = 0.4 // same for elbow, knee and shoulder: wider, so a deep bend spreads over several ring gaps
 const clamp = (x: number, a: number, b: number) => Math.min(b, Math.max(a, x))
 const smooth = (a: number, b: number, x: number) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t) }
-
-/**
- * Linear blend skinning shrinks a ring blended ~50/50 across a big rotation to cos(angle/2) of its depth, so on joints
- * that swing past ~140 degrees (shoulder, elbow) the blend skips that band: smooth up to lo, then straight across to hi.
- */
-const snap = (skip: [number, number] | undefined, a: number) => {
-  if (!skip) return a
-  const [lo, hi] = skip
-  return a < 0.5 ? a * (lo / 0.5) : hi + (a - 0.5) * ((1 - hi) / 0.5)
-}
 
 export function shapeOf(info: PlayerInfo): BodyShape {
   const H = info.heightIn / 12
@@ -48,8 +38,7 @@ function interp(p: number[][], x: number): number[] {
   })
 }
 
-/** `skip` = [lo, hi]: the blend jumps from lo to hi instead of passing through the middle (see `snap`). */
-interface Joint { bone: BoneName; s: number; w: number; skip?: [number, number] }
+interface Joint { bone: BoneName; s: number; w: number }
 type Influence = [number, number][]
 
 /** Chain weights at coordinate s: joint k+1 takes over from the bone before it with smoothstep(-w, w) around its position. */
@@ -57,7 +46,7 @@ function chainWeights(chain: Joint[], s: number): Influence {
   const out: Influence = []
   let carry = 1
   chain.forEach((j, k) => {
-    const next = k + 1 < chain.length ? snap(chain[k + 1].skip, smooth(chain[k + 1].s - chain[k + 1].w, chain[k + 1].s + chain[k + 1].w, s)) : 0
+    const next = k + 1 < chain.length ? smooth(chain[k + 1].s - chain[k + 1].w, chain[k + 1].s + chain[k + 1].w, s) : 0
     out.push([BONES.indexOf(j.bone), carry * (1 - next)])
     carry *= next
   })
@@ -77,15 +66,21 @@ function skeletonFrame(bones: Record<BoneName, THREE.Bone>) {
   return { p, len }
 }
 
-function buildPart(part: BodyPart, bones: Record<BoneName, THREE.Bone>, shape: BodyShape): PartDef {
+function buildPart(part: BodyPart, frame: ReturnType<typeof skeletonFrame>, shape: BodyShape): PartDef {
   const { H, g, muscle: m, armLen } = shape
-  const { p, len } = skeletonFrame(bones)
+  const { p, len } = frame
   const side = part.endsWith('L') ? 'L' : 'R'
   const B = (n: string) => `${n}${side}` as BoneName
   /** Joint at `bone`'s rest height along the chain (sgn 1 = chain runs up, -1 = down); `adj` = the shorter adjacent segment. */
   const joint = (bone: BoneName, adj: number, sgn: 1 | -1, blend = BLEND): Joint => ({ bone, s: sgn * p(bone).y, w: blend * adj })
   const root = (bone: BoneName): Joint => ({ bone, s: 0, w: 0 })
-  const mk = (ys: number[], dy: 1 | -1, prof: (y: number) => [number, number, number], chain: Joint[]): PartDef => {
+  const mk = (ys0: number[], dy: 1 | -1, prof: (y: number) => [number, number, number], chain: Joint[]): PartDef => {
+    // Replace the uniform rings inside each wide joint band with 7 evenly spaced ones (6 gaps across 2w), endpoints kept.
+    const lo = Math.min(ys0[0], ys0[ys0.length - 1]), hi = Math.max(ys0[0], ys0[ys0.length - 1])
+    const bands = chain.filter((j) => j.w > 0.02 * H).map((j) => [dy * j.s, j.w])
+    const ys = ys0.filter((y, i) => i === 0 || i === ys0.length - 1 || !bands.some(([c, w]) => Math.abs(y - c) <= w))
+    for (const [c, w] of bands) for (let k = 0; k <= 6; k++) { const y = c - w + (k * w) / 3; if (y > lo && y < hi) ys.push(y) }
+    ys.sort((a, b) => dy * (a - b))
     const y0 = ys[0], y1 = ys[ys.length - 1]
     return {
       dy,
@@ -111,17 +106,17 @@ function buildPart(part: BodyPart, bones: Record<BoneName, THREE.Bone>, shape: B
   if (part === 'armL' || part === 'armR') {
     const ysh = p(B('Shoulder')).y, cx = p(B('UpperArm')).x
     const pts = ([ // [u = distance below the shoulder / armLen, radius / H, muscle bulge, depth / width]
-      [-0.07, 0.034, 0, 0.92], [0, 0.039, 0.007, 0.92], [0.12, 0.036, 0.006, 0.85], [0.30, 0.031, 0.003, 0.55], [0.42, 0.026, 0, 0.35], [0.52, 0.030, 0.004, 0.55], [0.62, 0.024, 0.002, 0.9], [0.75, 0.017, 0, 0.95],
+      [-0.07, 0.026, 0, 0.6], [0, 0.034, 0.007, 0.65], [0.12, 0.033, 0.006, 0.7], [0.30, 0.031, 0.003, 0.55], [0.42, 0.026, 0, 0.35], [0.52, 0.030, 0.004, 0.55], [0.62, 0.024, 0.002, 0.9], [0.75, 0.017, 0, 0.95],
     ]).map(([u, r, k, ar]) => [ysh / H - (u * armLen) / H, r, k, ar]).reverse()
     const ua = len(B('UpperArm'), B('ForeArm')), fa = len(B('ForeArm'), B('Hand'))
     const chain: Joint[] = [
       root('Chest'),
       { bone: B('Shoulder'), s: -(ysh + 0.03 * H), w: 0.012 * H },
-      { bone: B('UpperArm'), s: -ysh, w: BLEND * len(B('Shoulder'), B('UpperArm')), skip: [0.28, 0.72] },
-      { ...joint(B('ForeArm'), Math.min(ua, fa), -1, BEND), skip: [0.15, 0.85] },
+      { bone: B('UpperArm'), s: -ysh, w: SHOULDER * ua },
+      joint(B('ForeArm'), Math.min(ua, fa), -1, BEND),
       joint(B('Hand'), 0.25 * fa, -1),
     ]
-    return mk(lin(ysh - 0.005 * H, p(B('Hand')).y, 26), -1, (y) => { const [r, k, ar] = interp(pts, y / H); const rr = (r + m * k) * g * H; return [rr, ar * rr, cx] }, chain)
+    return mk(lin(ysh - 0.015 * H, p(B('Hand')).y, 26), -1, (y) => { const [r, k, ar] = interp(pts, y / H); const rr = (r + m * k) * g * H; return [rr, ar * rr, cx] }, chain)
   }
   const x = p(B('UpLeg')).x
   const pts = [
@@ -139,11 +134,12 @@ interface Arrays { pos: number[]; uv: number[]; idx: number[]; si: number[]; sw:
 
 function emit(def: PartDef, out: Arrays, scaleAt: (t: number) => number) {
   const first = def.rings[0], last = def.rings[def.rings.length - 1]
-  const rings: (Ring & { cap?: boolean })[] = [
-    ...CAPS.map(([o, s]) => ({ ...first, y: first.y - def.dy * o * first.hd, hw: first.hw * s, hd: first.hd * s, cap: true })).reverse(),
-    ...def.rings,
-    ...CAPS.map(([o, s]) => ({ ...last, y: last.y + def.dy * o * last.hd, hw: last.hw * s, hd: last.hd * s, cap: true })),
-  ]
+  // cap rings keep the end ring's weights, so each dome moves rigidly
+  const cap = (r: Ring, sgn: 1 | -1): Ring[] => CAPS.map(([o, s]) => {
+    const y = r.y + sgn * def.dy * o * r.hd
+    return { ...r, y, hw: r.hw * s, hd: r.hd * s }
+  })
+  const rings: Ring[] = [...cap(first, -1).reverse(), ...def.rings, ...cap(last, 1)]
   const base = out.pos.length / 3
   for (const r of rings) {
     const k = scaleAt(r.v)
@@ -190,7 +186,8 @@ export function loftParts(
   bones: Record<BoneName, THREE.Bone>, shape: BodyShape, parts: BodyPart[], inflate: (part: BodyPart, t: number) => number,
 ): THREE.BufferGeometry {
   const out: Arrays = { pos: [], uv: [], idx: [], si: [], sw: [] }
-  for (const part of parts) emit(buildPart(part, bones, shape), out, (t) => inflate(part, t))
+  const frame = skeletonFrame(bones)
+  for (const part of parts) emit(buildPart(part, frame, shape), out, (t) => inflate(part, t))
   return toGeometry(out)
 }
 
