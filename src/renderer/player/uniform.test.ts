@@ -31,6 +31,20 @@ const boxMax = (ms: THREE.Mesh[]) => Math.max(...ms.map((m) => new THREE.Box3().
 describe.each(infos)('uniform (%s)', (_n, info) => {
   const { rig, shape, uniform, H } = make(info)
 
+  it('jersey keeps triangles over the shoulder straps (front and back, both sides)', () => {
+    const uv = uniform.jersey.geometry.getAttribute('uv'), ix = uniform.jersey.geometry.index!
+    for (const c of [0, 0.5]) for (const sgn of [1, -1]) {
+      let n = 0
+      for (let i = 0; i < ix.count; i += 3) {
+        let u = 0, v = 0
+        for (let k = 0; k < 3; k++) { u += uv.getX(ix.getX(i + k)) / 3; v += uv.getY(ix.getX(i + k)) / 3 }
+        const d = sgn * (((u - c + 1.5) % 1) - 0.5)
+        if (d > 0.07 && d < 0.115 && v > 0.95) n++
+      }
+      expect(n).toBeGreaterThan(0)
+    }
+  })
+
   it('jersey covers torso, not arms', () => {
     const g = uniform.jersey.geometry
     const si = g.getAttribute('skinIndex'), sw = g.getAttribute('skinWeight')

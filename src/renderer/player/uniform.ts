@@ -65,7 +65,7 @@ const HANG = 0.45
 const BACK_LIFT = 0.04
 const wrapD = (u: number, c: number) => Math.abs((((u - c) % 1) + 1.5) % 1 - 0.5)
 const holeEdge = (d: number, half: number, depth: number) => 1 - depth * Math.sqrt(Math.max(0, 1 - (d / half) ** 2))
-const inHole = (u: number, v: number) => HOLES.some(([c, h, dep]) => { const d = wrapD(u, c); return d < h && v > holeEdge(d, h, dep) })
+const inHole = ([c, h, dep]: (typeof HOLES)[number], u: number, v: number) => { const d = wrapD(u, c); return d < h && v > holeEdge(d, h, dep) }
 
 /** Jersey atlas: top half of the canvas, v in [0.5, 1]. Shorts: waistband v in [0.3, 0.46], legs in [0, 0.28]. */
 const JV = (v: number) => 0.5 + 0.5 * v
@@ -74,7 +74,7 @@ const LEG_V = (v: number, vHem: number) => Math.max(0, 0.28 * (1 - v / vHem))
 /** Primary base, side stripes, numbers and trim; jersey openings are cut to alpha 0 (the cloth uses alphaTest). */
 function uniformTexture(number: number, colors: { primary: string; secondary: string }, notchV: number): THREE.CanvasTexture | null {
   if (typeof document === 'undefined') return null
-  const S = 1024, w = 0.014 * S
+  const S = 512, w = 0.014 * S
   const c = document.createElement('canvas'); c.width = c.height = S
   const g = c.getContext('2d')!
   const X = (u: number) => u * S, Y = (v: number) => (1 - v) * S
@@ -128,10 +128,11 @@ export function buildUniform(
   const geos: THREE.BufferGeometry[] = [], mats: THREE.Material[] = []
   const std = (color: string, extra: THREE.MeshStandardMaterialParameters = {}) => { const m = new THREE.MeshStandardMaterial({ color, roughness: 0.8, metalness: 0, ...extra }); mats.push(m); return m }
 
+  // A triangle is dropped only when all its vertices are in the same hole (a strap is narrower than one loft segment).
   // --- jersey: loose torso shell; neckline and armholes are cut coarsely here and exactly by the texture's alpha ---
   const hem = at('Hips').y - 0.03 * H
   let jersey = loftParts(bones, shape, ['torso'], (_p, t) => 1.05 + 0.1 * (1 - Math.min(1, t / 0.35))) // loose over the hips, close over the chest
-  jersey = cutTris(jersey, (t) => Math.max(...t.ys) >= hem && !t.uvs.every(([u, v]) => inHole(u, v)))
+  jersey = cutTris(jersey, (t) => Math.max(...t.ys) >= hem && !HOLES.some((h) => t.uvs.every(([u, v]) => inHole(h, u, v))))
   pushOut(jersey, OFF * H)
   const jp = jersey.getAttribute('position')
   for (let i = 0; i < jp.count; i++) jp.setY(i, Math.max(jp.getY(i), hem)) // straight hem, tucked under the waistband
