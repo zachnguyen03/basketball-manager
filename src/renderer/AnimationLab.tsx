@@ -11,10 +11,10 @@ import { buildRig } from './player/rig'
 import { Animator } from './player/animator'
 
 type Mode = 'clip' | 'loco' | 'dribble'
-type View = 'side' | 'front' | '34'
+type View = 'side' | 'front' | '34' | 'back'
 type Upper = 'armSwing' | 'dribble' | 'hold' | 'defense'
 const NONE: Action = { kind: 'none', variant: '', hand: 'R', start: 0, end: 0, keys: {}, jumpHeight: 0 }
-const VIEWS: Record<View, [number, number, number]> = { side: [1, 0.1, 0], front: [0, 0.1, 1], '34': [0.62, 0.22, 0.75] }
+const VIEWS: Record<View, [number, number, number]> = { side: [1, 0.1, 0], front: [0, 0.1, 1], '34': [0.62, 0.22, 0.75], back: [0, 0.1, -1] }
 const IK_BALL = new THREE.Vector3(0, 3.6, 1.1)
 
 interface Lab {
@@ -51,8 +51,7 @@ function Stage({ lab, labRef, onWeights, onXfDone }: { lab: Lab; labRef: React.R
 
   useEffect(() => {
     const d = VIEWS[lab.view], n = Math.hypot(...d)
-    camera.position.set(...(d.map((x) => (x / n) * 19) as [number, number, number])).y += rig.H * 0.5
-    camera.lookAt(0, rig.H * 0.5, 0.2)
+    camera.position.set(...(d.map((x) => (x / n) * num('dist', 19)) as [number, number, number])).y += rig.H * num('aim', 0.5)
   }, [lab.view, camera, rig])
 
   useFrame((_, delta) => {
@@ -132,7 +131,7 @@ function Stage({ lab, labRef, onWeights, onXfDone }: { lab: Lab; labRef: React.R
         <sphereGeometry args={[BALL_R, 24, 16]} />
         <meshStandardMaterial color="#d9622b" roughness={0.6} />
       </mesh>
-      <OrbitControls target={[0, rig.H * 0.5, 0.2]} />
+      <OrbitControls target={[0, rig.H * num('aim', 0.5), 0.2]} />
     </>
   )
 }
@@ -183,7 +182,7 @@ export default function AnimationLab() {
           <label><input type="checkbox" checked={lab.ik} onChange={(e) => set({ ik: e.target.checked })} /> IK ball</label>
         </div>
         <div className={row}>height <input className="flex-1" type="range" min={72} max={88} step={1} value={lab.hIn} onChange={(e) => set({ hIn: +e.target.value })} /> {lab.hIn}in</div>
-        <div className={row}>{(['side', 'front', '34'] as View[]).map((v) => <button key={v} className={`${btn} ${lab.view === v ? 'bg-sky-600' : ''}`} onClick={() => set({ view: v })}>{v}</button>)}</div>
+        <div className={row}>{(['side', 'front', '34', 'back'] as View[]).map((v) => <button key={v} className={`${btn} ${lab.view === v ? 'bg-sky-600' : ''}`} onClick={() => set({ view: v })}>{v}</button>)}</div>
         <table className="w-full"><tbody>
           {Object.entries(weights).sort((a, b) => b[1] - a[1]).map(([k, w]) => <tr key={k}><td>{k}</td><td className="text-right">{w.toFixed(2)}</td></tr>)}
         </tbody></table>

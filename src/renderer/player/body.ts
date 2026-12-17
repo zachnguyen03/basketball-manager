@@ -8,7 +8,7 @@ export const BODY_PARTS: readonly BodyPart[] = ['torso', 'neck', 'armL', 'armR',
 
 const SEGS = 16
 /** Skin texture v where the white sock band starts; only leg parts map into [SOCK_V, 1]. */
-export const SOCK_V = 0.9
+export const SOCK_V = 0.8 // crew socks to mid-shin (~0.15H)
 type UvMap = (part: BodyPart, u: number, v: number) => [number, number]
 const bodyUV: UvMap = (part, u, v) => (part === 'legL' || part === 'legR' ? [u, 0.5 + 0.5 * v] : [u, 0.5 * v]) // legs: upper half of the skin texture, everything else: lower half
 const BLEND = 0.25 // joint blend half-width as a fraction of the shorter adjacent segment
@@ -96,7 +96,7 @@ function buildPart(part: BodyPart, frame: ReturnType<typeof skeletonFrame>, shap
   if (part === 'torso') {
     const pts = [
       [0.46, 0.090, 0.058], [0.50, 0.098, 0.062], [0.56, 0.088 + 0.004 * m, 0.058], [0.63, 0.076, 0.052],
-      [0.69, 0.083 + 0.004 * m, 0.057], [0.75, 0.098 + 0.014 * m, 0.060 + 0.004 * m], [0.80, 0.108 + 0.012 * m, 0.056 + 0.004 * m], [0.84, 0.100, 0.044],
+      [0.69, 0.083 + 0.004 * m, 0.057], [0.75, 0.098 + 0.014 * m, 0.060 + 0.004 * m], [0.80, 0.106 + 0.012 * m, 0.056 + 0.004 * m], [0.82, 0.094 + 0.006 * m, 0.05], [0.845, 0.060, 0.03],
     ]
     const hs = len('Hips', 'Spine'), sc = len('Spine', 'Chest')
     const chain = [root('Hips'), joint('Spine', Math.min(hs, sc), 1), joint('Chest', Math.min(sc, len('Chest', 'Neck')), 1)]
@@ -110,7 +110,7 @@ function buildPart(part: BodyPart, frame: ReturnType<typeof skeletonFrame>, shap
   if (part === 'armL' || part === 'armR') {
     const ysh = p(B('Shoulder')).y, cx = p(B('UpperArm')).x
     const pts = ([ // [u = distance below the shoulder / armLen, radius / H, muscle bulge, depth / width]
-      [-0.07, 0.026, 0, 0.6], [0, 0.034, 0.007, 0.65], [0.12, 0.033, 0.006, 0.7], [0.30, 0.031, 0.003, 0.55], [0.42, 0.026, 0, 0.35], [0.52, 0.030, 0.004, 0.55], [0.62, 0.024, 0.002, 0.9], [0.75, 0.017, 0, 0.95],
+      [-0.07, 0.024, 0, 0.9], [0, 0.034, 0.005, 0.9], [0.08, 0.039, 0.007, 0.85], [0.18, 0.034, 0.005, 0.85], [0.28, 0.034, 0.004, 0.8], [0.42, 0.027, 0, 0.45], [0.52, 0.032, 0.004, 0.7], [0.64, 0.025, 0.002, 0.85], [0.75, 0.019, 0, 0.9],
     ]).map(([u, r, k, ar]) => [ysh / H - (u * armLen) / H, r, k, ar]).reverse()
     const ua = len(B('UpperArm'), B('ForeArm')), fa = len(B('ForeArm'), B('Hand'))
     const chain: Joint[] = [
@@ -125,7 +125,7 @@ function buildPart(part: BodyPart, frame: ReturnType<typeof skeletonFrame>, shap
   const x = p(B('UpLeg')).x
   const pts = [
     [0.06, 0.025, 1], [0.12, 0.031, 1], [0.20, 0.041 + 0.005 * m, 0.8], [0.265, 0.036, 0.5], [0.33, 0.048 + 0.004 * m, 0.85],
-    [0.42, 0.057 + 0.008 * m, 1.05], [0.50, 0.056, 1.1], [0.54, 0.052, 1.05],
+    [0.42, 0.057 + 0.008 * m, 1.05], [0.50, 0.051, 1.1], [0.54, 0.040, 1.05], // top tucked inside the pelvis: no hip lumps through the shorts
   ]
   const ul = len(B('UpLeg'), B('Leg')), ll = len(B('Leg'), B('Foot'))
   const chain = [root('Hips'), joint(B('UpLeg'), ul, -1), joint(B('Leg'), Math.min(ul, ll), -1, BEND), joint(B('Foot'), ll, -1)]
