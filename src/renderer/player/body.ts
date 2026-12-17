@@ -13,7 +13,7 @@ type UvMap = (part: BodyPart, u: number, v: number) => [number, number]
 const bodyUV: UvMap = (part, u, v) => (part === 'legL' || part === 'legR' ? [u, 0.5 + 0.5 * v] : [u, 0.5 * v]) // legs: upper half of the skin texture, everything else: lower half
 const BLEND = 0.25 // joint blend half-width as a fraction of the shorter adjacent segment
 const SHOULDER = 0.25 // shoulder swings ~180 degrees: a tighter blend keeps rings from sitting at 50/50 across the whole arc
-const BEND = 0.4 // same for elbow, knee and shoulder: wider, so a deep bend spreads over several ring gaps
+const BEND = 0.4 // elbow and knee: wider, so a deep bend spreads over several ring gaps
 const clamp = (x: number, a: number, b: number) => Math.min(b, Math.max(a, x))
 const smooth = (a: number, b: number, x: number) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t) }
 
