@@ -7,6 +7,10 @@ export type BodyPart = 'torso' | 'neck' | 'armL' | 'armR' | 'legL' | 'legR'
 export const BODY_PARTS: readonly BodyPart[] = ['torso', 'neck', 'armL', 'armR', 'legL', 'legR']
 
 const SEGS = 16
+/** Skin texture v where the white sock band starts; only leg parts map into [SOCK_V, 1]. */
+export const SOCK_V = 0.9
+type UvMap = (part: BodyPart, u: number, v: number) => [number, number]
+const bodyUV: UvMap = (part, u, v) => (part === 'legL' || part === 'legR' ? [u, 0.5 + 0.5 * v] : [u, 0.5 * v]) // legs: upper half of the skin texture, everything else: lower half
 const BLEND = 0.25 // joint blend half-width as a fraction of the shorter adjacent segment
 const SHOULDER = 0.25 // shoulder swings ~180 degrees: a tighter blend keeps rings from sitting at 50/50 across the whole arc
 const BEND = 0.4 // same for elbow, knee and shoulder: wider, so a deep bend spreads over several ring gaps
@@ -132,7 +136,7 @@ const CAPS: [number, number][] = [[0.35, 0.85], [0.7, 0.5], [0.95, 0]] // [offse
 
 interface Arrays { pos: number[]; uv: number[]; idx: number[]; si: number[]; sw: number[] }
 
-function emit(def: PartDef, out: Arrays, scaleAt: (t: number) => number) {
+function emit(def: PartDef, out: Arrays, scaleAt: (t: number) => number, uvAt: (u: number, v: number) => [number, number]) {
   const first = def.rings[0], last = def.rings[def.rings.length - 1]
   // cap rings keep the end ring's weights, so each dome moves rigidly
   const cap = (r: Ring, sgn: 1 | -1): Ring[] => CAPS.map(([o, s]) => {
@@ -149,7 +153,7 @@ function emit(def: PartDef, out: Arrays, scaleAt: (t: number) => number) {
     for (let j = 0; j <= SEGS; j++) {
       const u = j / SEGS, a = u * Math.PI * 2
       out.pos.push(r.cx + r.hw * k * Math.sin(a), r.y, r.cz + r.hd * k * Math.cos(a))
-      out.uv.push(u, r.v)
+      out.uv.push(...uvAt(u, r.v))
       for (let q = 0; q < 4; q++) { out.si.push(inf[q]?.[0] ?? 0); out.sw.push(inf[q] ? inf[q][1] / sum : 0) }
     }
   }
@@ -183,16 +187,16 @@ function toGeometry(out: Arrays): THREE.BufferGeometry {
 
 /** Same lofts as the body, radii scaled by `inflate(part, v)` and limited to `parts`. */
 export function loftParts(
-  bones: Record<BoneName, THREE.Bone>, shape: BodyShape, parts: BodyPart[], inflate: (part: BodyPart, t: number) => number,
+  bones: Record<BoneName, THREE.Bone>, shape: BodyShape, parts: BodyPart[], inflate: (part: BodyPart, t: number) => number, uv: UvMap = (_p, u, v) => [u, v],
 ): THREE.BufferGeometry {
   const out: Arrays = { pos: [], uv: [], idx: [], si: [], sw: [] }
   const frame = skeletonFrame(bones)
-  for (const part of parts) emit(buildPart(part, frame, shape), out, (t) => inflate(part, t))
+  for (const part of parts) emit(buildPart(part, frame, shape), out, (t) => inflate(part, t), (u, v) => uv(part, u, v))
   return toGeometry(out)
 }
 
 export const buildBodyGeometry = (bones: Record<BoneName, THREE.Bone>, shape: BodyShape): THREE.BufferGeometry =>
-  loftParts(bones, shape, [...BODY_PARTS], () => 1)
+  loftParts(bones, shape, [...BODY_PARTS], () => 1, bodyUV)
 
 export function buildBody(bones: Record<BoneName, THREE.Bone>, shape: BodyShape, skin: THREE.Material): THREE.SkinnedMesh {
   const root = bones.Hips.parent!

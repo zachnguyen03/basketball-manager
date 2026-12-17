@@ -4,7 +4,7 @@ import { SAMPLE_TEAMS } from '../../data/sampleTeams'
 import type { PlayerInfo } from '../../engine/types'
 import { BONES, buildRig } from './rig'
 import { buildLibrary } from './clips'
-import { buildBody, buildBodyGeometry, shapeOf } from './body'
+import { buildBody, buildBodyGeometry, loftParts, shapeOf, SOCK_V } from './body'
 
 const base = SAMPLE_TEAMS[0].players[4]
 const colors = { primary: '#1d4ed8', secondary: '#f59e0b' }
@@ -114,5 +114,22 @@ describe('body determinism', () => {
   it('builds equal positions twice', () => {
     const a = buildBodyGeometry(make(base).rig.bones, shapeOf(base)), b = buildBodyGeometry(make(base).rig.bones, shapeOf(base))
     for (const k of ['position', 'skinIndex', 'skinWeight']) expect(Array.from(a.getAttribute(k).array)).toEqual(Array.from(b.getAttribute(k).array))
+  })
+})
+
+describe('skin uv', () => {
+  it('only leg vertices map into the sock band', () => {
+    const { rig } = make(base)
+    const shape = shapeOf(base)
+    for (const [parts, legs] of [[['torso', 'neck', 'armL', 'armR'], false], [['legL', 'legR'], true]] as const) {
+      const g = buildBodyGeometry(rig.bones, shape)
+      const only = loftParts(rig.bones, shape, [...parts], () => 1)
+      const n = only.getAttribute('position').count, uv = g.getAttribute('uv')
+      // body vertices are emitted in BODY_PARTS order: torso, neck, armL, armR, legL, legR
+      const [from, to] = legs ? [uv.count - n, uv.count] : [0, n]
+      let inBand = 0
+      for (let i = from; i < to; i++) if (uv.getY(i) >= SOCK_V) inBand++
+      if (legs) expect(inBand).toBeGreaterThan(0); else expect(inBand).toBe(0)
+    }
   })
 })

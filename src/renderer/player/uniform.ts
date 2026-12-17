@@ -2,7 +2,7 @@ import * as THREE from 'three'
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import type { PlayerInfo } from '../../engine/types'
-import { loftParts, type BodyShape, type BodyPart } from './body'
+import { loftParts, SOCK_V, type BodyShape, type BodyPart } from './body'
 import type { BoneName } from './rig'
 
 export interface Uniform {
@@ -12,7 +12,6 @@ export interface Uniform {
   dispose(): void
 }
 
-const SKIN_TEX_SOCK_V = 0.8 // leg-loft v where the white sock starts (mid-shin); v = 1 is the ankle
 const GUM = '#c89a5b'
 const OFF = 0.01 // jersey/band stand-off from the body ring, x H (radial, on top of the inflate scale)
 const clamp = (x: number, a: number, b: number) => Math.min(b, Math.max(a, x))
@@ -94,19 +93,19 @@ function uniformTexture(edges: [number, number, number, number][], number: numbe
   return t
 }
 
-/** Skin colour plus a white crew-sock band (leg-loft v from SKIN_TEX_SOCK_V to the ankle). null without a DOM. */
+/** Skin colour plus a white crew-sock band (top part of the body's leg uv region, see bodyUV). null without a DOM. */
 export function skinTexture(skinHex: string): THREE.CanvasTexture | null {
   if (typeof document === 'undefined') return null
   const c = document.createElement('canvas'); c.width = 8; c.height = 256
   const g = c.getContext('2d')!
   g.fillStyle = skinHex; g.fillRect(0, 0, 8, 256)
-  g.fillStyle = '#f5f5f5'; g.fillRect(0, 0, 8, (1 - SKIN_TEX_SOCK_V) * 256) // v = 1 is the canvas top
+  g.fillStyle = '#f5f5f5'; g.fillRect(0, 0, 8, (1 - SOCK_V) * 256) // v = 1 is the canvas top
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace
   return t
 }
 
 export function buildUniform(
-  bones: Record<BoneName, THREE.Bone>, skeleton: THREE.Skeleton, shape: BodyShape, _info: PlayerInfo, colors: { primary: string; secondary: string },
+  bones: Record<BoneName, THREE.Bone>, skeleton: THREE.Skeleton, shape: BodyShape, info: PlayerInfo, colors: { primary: string; secondary: string },
 ): Uniform {
   const { H, g } = shape
   const root = bones.Hips.parent!
@@ -150,7 +149,7 @@ export function buildUniform(
   const shortsGeo = mergeGeometries([band, leg('legL', 0.25, false), leg('legR', 0.75, true)])!
 
   const edges = [...boundaryUV(jersey), ...boundaryUV(shortsGeo)]
-  const tex = uniformTexture(edges, _info.number, colors)
+  const tex = uniformTexture(edges, info.number, colors)
   const cloth = () => std(tex ? '#ffffff' : colors.primary, { map: tex })
   const jerseyMat = cloth(), shortsMat = cloth()
   geos.push(jersey, shortsGeo)

@@ -81,6 +81,13 @@ describe.each(infos)('uniform (%s)', (_n, info) => {
     expect(n).toBeLessThanOrEqual(4000)
   })
 
+  it('atlas v stays within [0, 1]', () => {
+    for (const m of [uniform.jersey, uniform.shorts]) {
+      const uv = m.geometry.getAttribute('uv')
+      for (let i = 0; i < uv.count; i++) { expect(uv.getY(i)).toBeGreaterThanOrEqual(0); expect(uv.getY(i)).toBeLessThanOrEqual(1) }
+    }
+  })
+
   it('dispose is safe', () => { expect(() => uniform.dispose()).not.toThrow() })
 })
 

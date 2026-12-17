@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import * as THREE from 'three'
 import { SAMPLE_TEAMS } from '../../data/sampleTeams'
 import { BONES, LOWER, UPPER, buildRig } from './rig'
@@ -30,5 +30,33 @@ describe('buildRig', () => {
     expect(l.x).toBeGreaterThan(0); expect(r.x).toBeLessThan(0)
     const hl = rig.bones.HandL.getWorldPosition(new THREE.Vector3())
     expect(l.x).toBeLessThan(hl.x) // offset toward the body
+  })
+
+  it('stays within the triangle budget', () => {
+    let n = 0
+    rig.root.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh) n += (m.geometry.index?.count ?? m.geometry.getAttribute('position').count) / 3 })
+    expect(n).toBeLessThanOrEqual(12000)
+  })
+
+  it('body, jersey and shorts share one skeleton and bind matrix', () => {
+    const get = (n: string) => rig.root.getObjectByName(n) as THREE.SkinnedMesh
+    const [b, j, s] = [get('Body'), get('Jersey'), get('Shorts')]
+    expect(j.skeleton).toBe(b.skeleton); expect(s.skeleton).toBe(b.skeleton)
+    expect(j.bindMatrix.equals(b.bindMatrix)).toBe(true); expect(s.bindMatrix.equals(b.bindMatrix)).toBe(true)
+  })
+})
+
+describe('buildRig dispose', () => {
+  it('dispose frees everything', () => {
+    const r = buildRig(info, colors)
+    const geos = new Set<THREE.BufferGeometry>(), mats = new Set<THREE.Material>()
+    r.root.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh) { geos.add(m.geometry); [m.material].flat().forEach((x) => mats.add(x)) } })
+    const gs = vi.spyOn(THREE.BufferGeometry.prototype, 'dispose'), ms = vi.spyOn(THREE.Material.prototype, 'dispose')
+    r.dispose()
+    const gd = new Set(gs.mock.contexts), md = new Set(ms.mock.contexts)
+    gs.mockRestore(); ms.mockRestore()
+    expect(geos.size).toBeGreaterThan(10)
+    for (const g of geos) expect(gd.has(g)).toBe(true)
+    for (const m of mats) expect(md.has(m)).toBe(true)
   })
 })
