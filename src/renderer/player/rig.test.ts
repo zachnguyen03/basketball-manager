@@ -46,15 +46,29 @@ describe('buildRig', () => {
   })
 })
 
+describe('click proxy', () => {
+  it('skinned meshes do not raycast; the torso proxy does', () => {
+    const r = buildRig(info, colors); r.root.position.set(0, 0, 0); r.root.updateMatrixWorld(true)
+    const rc = new THREE.Raycaster(new THREE.Vector3(0, r.H * 0.65, 5), new THREE.Vector3(0, 0, -1))
+    const hits = rc.intersectObject(r.root, true)
+    expect(hits.length).toBeGreaterThan(0)
+    expect(hits.every((h) => h.object.name === 'ClickProxy')).toBe(true)
+    r.dispose()
+  })
+})
+
 describe('buildRig dispose', () => {
   it('dispose frees everything', () => {
     const r = buildRig(info, colors)
     const geos = new Set<THREE.BufferGeometry>(), mats = new Set<THREE.Material>()
     r.root.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh) { geos.add(m.geometry); [m.material].flat().forEach((x) => mats.add(x)) } })
-    const gs = vi.spyOn(THREE.BufferGeometry.prototype, 'dispose'), ms = vi.spyOn(THREE.Material.prototype, 'dispose')
+    const gs = vi.spyOn(THREE.BufferGeometry.prototype, 'dispose'), ms = vi.spyOn(THREE.Material.prototype, 'dispose'), ss = vi.spyOn(THREE.Skeleton.prototype, 'dispose')
+    const skel = (r.root.getObjectByName('Body') as THREE.SkinnedMesh).skeleton
     r.dispose()
     const gd = new Set(gs.mock.contexts), md = new Set(ms.mock.contexts)
-    gs.mockRestore(); ms.mockRestore()
+    const sd = new Set(ss.mock.contexts)
+    gs.mockRestore(); ms.mockRestore(); ss.mockRestore()
+    expect(sd.has(skel)).toBe(true)
     expect(geos.size).toBeGreaterThan(10)
     for (const g of geos) expect(gd.has(g)).toBe(true)
     for (const m of mats) expect(md.has(m)).toBe(true)

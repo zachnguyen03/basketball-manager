@@ -82,7 +82,15 @@ export function buildRig(info: PlayerInfo, colors: { primary: string; secondary:
   const headPart = buildHead(bones.Head, H, skinHex, looksOf(info.id))
   const hands = (['L', 'R'] as const).map((s) => buildHand(bones[`Hand${s}`], armLen, H, g, handSkin, s))
 
+  // Skinned meshes CPU-skin every triangle on raycast: click-test the torso through one invisible capsule instead.
+  for (const m of [body, uniform.jersey, uniform.shorts]) m.raycast = () => {}
+  const r = 0.09 * g * H, proxyGeo = new THREE.CapsuleGeometry(r, 0.3 * H - 2 * r, 2, 8)
+  const proxyMat = new THREE.MeshBasicMaterial({ visible: false })
+  const proxy = new THREE.Mesh(proxyGeo, proxyMat); proxy.name = 'ClickProxy'; proxy.position.y = -0.02 * H // hips (.53H) to neck (.83H); Chest is at .70H
+  bones.Chest.add(proxy)
+
   const dispose = () => {
+    proxy.removeFromParent(); proxyGeo.dispose(); proxyMat.dispose(); body.skeleton.dispose()
     body.removeFromParent(); body.geometry.dispose(); bodySkin.dispose(); skinTex?.dispose(); handSkin.dispose()
     hands.forEach((m) => { m.removeFromParent(); m.geometry.dispose() })
     headPart.dispose(); uniform.dispose()
