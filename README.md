@@ -133,5 +133,4 @@ palm normal at rest is −X for the left hand, +X for the right (palms face the 
 the mid joint bends toward (e.g. elbow out/down). Call after the mixer update, before reading sockets. Unreachable
 targets straighten the limb at the target; weight 0 is a no-op, 0..1 slerps from the animated pose.
 
-Meshes are rigid, parented to bones (no skinning), `castShadow`; girth g = sqrt(BMI/25). Number planes need a DOM
-(`document`); without one the rig builds without them. `rig.dispose()` frees geometry/materials/texture.
+**Model files.** `body.ts`: one skinned loft body (torso, neck, arms, legs; girth g = sqrt(BMI/25), muscle from strength); `uniform.ts`: skinned jersey/shorts shells cut from the same lofts plus rigid shoes on Foot/Toe (`rig.shoes`); `head.ts`: head, hair, beard and mitten hands, rigid on Head/Hand. UV convention: u runs around each loft from the front centre (u = 0, toward +X), v along the part (0 at the start ring); the cloth atlas puts the jersey in v ∈ [.5, 1], waistband [.3, .46], shorts legs [0, .28]; openings and the hem notch are alpha-cut in the canvas texture (needs a DOM; without one the cloth is plain primary). `rig.dispose()` frees geometry/materials/textures.
